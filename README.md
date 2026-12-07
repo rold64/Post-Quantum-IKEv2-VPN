@@ -1,0 +1,391 @@
+# Post-Quantum IKEv2 VPN
+
+An interactive installer and management tool for a certificate-authenticated
+StrongSwan IKEv2 VPN server. The server and generated client profiles use a
+strict **hybrid classical + post-quantum key exchange**: ECP-384 combined with
+ML-KEM-768. The configuration does not offer a classical-only proposal as a
+fallback.
+
+The installer configures IPv4 full-tunnel traffic and enables IPv6 tunneling
+when the server has working IPv6 connectivity. If not, it falls back to
+IPv4-only client profiles and networking.
+
+## Contents
+
+- [Security model](#security-model)
+- [Platform support](#platform-support)
+- [Requirements](#requirements)
+- [Prepare the server](#prepare-the-server)
+- [Install](#install)
+- [Client profiles](#client-profiles)
+- [Manage clients](#manage-clients)
+- [Manage the server](#manage-the-server)
+- [Verify the post-quantum exchange](#verify-the-post-quantum-exchange)
+- [Troubleshooting](#troubleshooting)
+- [Project files](#project-files)
+
+## Security model
+
+The server requires these proposals:
+
+```text
+IKE: aes256gcm16-prfsha384-ecp384-ke1_mlkem768
+ESP: aes256gcm16-ecp384-ke1_mlkem768
+```
+
+These are hybrid proposals: they combine ECP-384 with ML-KEM-768. Both sides
+must support the required exchange. The project intentionally does not add a
+classical-only fallback to make an incompatible client connect.
+
+Client authentication uses certificates issued by the server's private CA.
+Client revocation updates the certificate revocation list (CRL), removes the
+client's stored credentials and generated profiles, and terminates its active
+VPN session.
+
+**Treat generated profiles and password files as credentials.** The Apple
+`.mobileconfig` embeds the client identity and its password. The Android
+`.sswan` and Linux setup script contain the encrypted PKCS#12 identity; the
+matching password is provided separately in a `.p12.password` file. Transfer
+these files only over a trusted channel, store them securely, and do not commit
+them to a public repository.
+
+## Platform support
+
+| Component | Support |
+| --- | --- |
+| VPN server | Debian or Ubuntu with systemd and `apt-get` |
+| Apple clients | Generated `.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
+| Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
+| Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
+| Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
+| Other server/client distributions | Not currently supported or tested |
+
+The Linux setup script configures full-tunnel IPv4 and, when supported by the
+server, IPv6 selectors and uses VPN DNS settings. During setup, it offers
+optional automatic connection startup and an optional client-side nftables
+kill switch; both default to off. With automatic startup enabled, systemd
+connects after the network is online and retries failed initial connections.
+Automatic startup alone does not prevent traffic from using the ordinary
+network while disconnected. With the kill
+switch enabled, outbound traffic is blocked unless it is loopback, required
+network-control traffic, VPN transport to the server, or covered by an active
+outbound IPsec policy. Forwarded traffic is blocked unless covered by the
+active IPsec policy. The kill switch remains enabled while the tunnel is down,
+so choose automatic startup too if you want to avoid manually reconnecting
+after reboot.
+
+When enabled, the kill switch resolves and pins the VPN endpoint's first IPv4
+address during setup while retaining the configured domain for certificate
+identity verification. If the server's IP address changes, update the
+installed Linux client's endpoint and kill-switch rules if enabled; otherwise
+it will be unable to reconnect. These client-side options are available only
+on Debian/Ubuntu with systemd. The kill switch affects outbound traffic from
+the Linux client and does not protect it from a compromised VPN server.
+
+In IPv4-only fallback mode, all generated VPN profiles use IPv4 endpoints and
+selectors and receive only IPv4 DNS resolvers. IPv6 traffic is not carried by
+the VPN and may use a client's ordinary network unless the client blocks it.
+The Linux kill switch blocks non-VPN IPv6 traffic when enabled. Because the
+fallback profiles use the server's first resolved IPv4 address, update the
+saved profiles if the server's IPv4 address changes.
+
+## Requirements
+
+- A fresh Debian or Ubuntu server with systemd and root access.
+- An interactive terminal; the installer is not designed for unattended use.
+- Internet access from the server to install build dependencies and download
+  the StrongSwan source archive.
+- A fully qualified VPN domain name with an IPv4 DNS record pointing to the
+  server. The installer checks resolution and offers retry/wait options if DNS
+  has not propagated yet.
+- IPv6 connectivity is optional. The installer checks for an IPv6 route and
+  tests a TCP connection to Cloudflare's public resolver on port 443; if either
+  check fails, setup continues in IPv4-only mode. If the selected DNS servers
+  contain no IPv4 resolver, setup asks for an IPv4 DNS address.
+- Permission to open the VPN protocols in both the host firewall and any
+  provider/cloud firewall.
+
+Allow inbound:
+
+- UDP `500` (IKE)
+- UDP `4500` (IKE NAT traversal)
+- IP protocol `50` (ESP)
+
+The installer configures host firewall rules, forwarding, and IPv4
+masquerading. IPv6 forwarding and masquerading are configured only when the
+server passes the IPv6 connectivity check. Provider firewalls or security
+groups must also allow the traffic. Keep SSH access available while changing
+firewall or server settings.
+
+The default IPv4 VPN subnet is `172.22.16.0/20`. The server address
+`172.22.16.1` is assigned to loopback as a `/32`, is reachable by VPN clients,
+and is kept out of the client pool. Clients receive addresses from
+`172.22.16.2` through `172.22.31.254` (up to 4,093 IPv4 clients). The server
+address is restored at boot by the `pq-vpn-server-ip` systemd service. The
+default IPv6 client pool, when IPv6 connectivity is available, is
+`fd10:10:10::/64`.
+
+Check that these ranges do not overlap with networks already used by the server
+or expected client networks. If you customize the IPv4 network, keep
+`VPN_SERVER_IP`, `VPN_SUBNET`, and `VPN_CLIENT_POOL` near the top of the
+installer consistent; also change `VPN_IPV6_SUBNET` if needed.
+
+## Prepare the server
+
+1. Assign a fully qualified domain name to the server and create its IPv4 DNS
+   record.
+2. Ensure the server has working IPv4 connectivity. IPv6 is optional; without
+   working IPv6 connectivity, the VPN is configured in IPv4-only mode.
+3. Allow the VPN protocols listed above in the provider firewall.
+4. Transfer or clone this project onto the server.
+
+The setup process verifies the domain as soon as it is entered. If it does not
+resolve to IPv4, choose to wait 60 seconds and retry, retry immediately, or quit
+the setup.
+
+## Install
+
+From the project directory, run the installer in an interactive root shell:
+
+```bash
+sudo bash post-quantum-ikev2-vpn.sh
+```
+
+During first-time setup, the script:
+
+1. Prompts for the VPN domain and verifies IPv4 DNS resolution.
+2. Prompts you to choose client DNS resolvers:
+   - Cloudflare
+   - Quad9
+   - AdGuard DNS
+   - Google Public DNS
+   - OpenDNS
+   - CleanBrowsing Security Filter
+   - Cloudflare + Quad9
+   - Custom IPv4/IPv6 resolver addresses
+3. Installs build and firewall dependencies.
+4. Builds StrongSwan with OpenSSL and ML-KEM support.
+5. Creates the CA, server certificate, VPN pools, and strict hybrid proposals.
+6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
+   firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
+   available.
+7. Creates the initial `iphone-pq` client and its Apple, Android, and Linux
+   profiles.
+
+Before installing dependencies or changing server configuration, first-time
+setup creates a root-only journal at
+`/var/lib/pq-ikev2/install-in-progress`. It backs up installer-managed files
+and records the prior sysctl values, service state, and firewall rules it adds.
+StrongSwan is staged before its files are installed, so a failed install can
+restore files it would otherwise overwrite. On ordinary errors or catchable
+termination signals, the installer attempts to roll back these changes.
+
+After a forced interruption or incomplete rollback, run the installer again
+and confirm the recovery prompt. Recovery rolls back the attempt and exits;
+rerun setup to start fresh (it does not resume at the failed step). Packages
+installed by `apt` may remain installed. If rollback reports an error, leave
+the recovery directory in place and resolve the reported problem before
+retrying. Older partial installations without a journal cannot be safely
+rolled back automatically.
+
+To avoid taking over unrelated configuration, fresh setup also stops if it
+finds existing VPN credentials/configuration, the configured server address
+already assigned to an interface, or matching VPN firewall policies. Review
+and reconcile those items before retrying.
+
+The server build version is set by `STRONGSWAN_VER` near the top of
+`post-quantum-ikev2-vpn.sh`. The separate **Upgrade Server** action downloads the
+latest stable StrongSwan source archive and upgrades system packages.
+
+## Client profiles
+
+All generated client files are stored on the server in:
+
+```text
+/root/vpn-profiles/
+```
+
+The main profile files are:
+
+| Client | File | Import/use |
+| --- | --- | --- |
+| Apple | `<client>.mobileconfig` | Open/import the profile on the Apple device and follow the OS prompts. Connect On Demand is enabled with a catch-all Connect rule. |
+| Android | `<client>.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. Use the password in `<client>.p12.password` when prompted. |
+| Linux | `<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The script prompts for the PKCS#12 password. |
+| Android/Linux credential password | `<client>.p12.password` | Keep this file private; it is required to use the Android profile and Linux setup script. |
+
+The setup script generated for Linux builds the latest stable StrongSwan source
+with ML-KEM and the `resolve` plugin, installs the client certificate, and
+configures full IPv4 tunnel selectors plus IPv6 selectors when enabled on the
+server. It requires an interactive terminal and a working `apt-get`/systemd
+environment. It asks whether to enable automatic connection at boot and
+whether to install the nftables kill switch; both choices default to no. If
+both are off, the script initiates the connection once, as before.
+
+If automatic startup is off, after a reboot initiate the connection manually
+with `sudo swanctl --initiate --ike pq-vpn-CLIENT_NAME --child net`, replacing
+`CLIENT_NAME` with the profile's client name. If the kill switch is enabled
+without automatic startup, ordinary outbound traffic remains blocked until you
+connect manually. The setup script prints the exact systemd unit names and
+commands for disabling either option.
+
+### Get profiles from the server
+
+From the installer, choose **Manage Clients → Get client profiles** and enter
+the client name. The manager prepares any missing profile types and prints one
+`scp` command containing the available Apple, Android, Linux, and password
+files. It uses the first IPv4 address returned when resolving the configured
+VPN domain. With split-horizon DNS or multiple A records, verify that this is
+the address reachable by your local computer. Run the printed command from your
+local computer, not from the VPN server.
+
+The generated command assumes root SSH access to the server and saves the files
+to `~/Desktop/`. If root SSH is disabled, use an authorized SSH account and
+adjust the source path/permissions as appropriate.
+
+To copy a single profile manually, replace the server address and client name:
+
+```bash
+scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT.mobileconfig ~/Desktop/
+```
+
+## Manage clients
+
+Run the setup script again as root on the server to open the existing
+installation menu:
+
+```bash
+sudo bash post-quantum-ikev2-vpn.sh
+```
+
+For a complete installation, the script detects the existing VPN, refreshes the
+installed client manager from the setup script, and opens **Manage Clients** or
+**Manage Server**. If it detects only a partial installation, it stops rather
+than overwriting existing credentials. Partial installations created by older
+script versions without a recovery journal still require manual inspection;
+the installer will not guess which existing credentials or system settings are
+safe to remove.
+
+The installed client manager is also available directly:
+
+```bash
+sudo pq-vpn-client add CLIENT_NAME
+sudo pq-vpn-client revoke CLIENT_NAME
+sudo pq-vpn-client list
+sudo pq-vpn-client profiles CLIENT_NAME
+```
+
+Replace `CLIENT_NAME` with the device's client identifier.
+
+Client names must be 1–64 characters and contain only letters, digits, hyphens,
+or underscores; the first character must be a letter or digit.
+
+| Action | Result |
+| --- | --- |
+| Add client | Creates a certificate, encrypted PKCS#12 identity, password file, and Apple/Android/Linux profiles. |
+| Revoke client | Updates the CRL, removes the stored client key and generated profile files, reloads credentials, and terminates the active session. |
+| List clients | Lists provisioned clients and active StrongSwan security associations. |
+| Get client profiles | Generates any missing profile types and prints an `scp` command for the client's files. |
+
+Keep a secure backup of the server CA and configuration. Losing the CA private
+key prevents the server from issuing additional client certificates.
+
+## Manage the server
+
+From the existing-installation menu, choose **Manage Server**:
+
+- **Upgrade Server**: runs `apt-get full-upgrade`, builds and installs the latest
+  stable StrongSwan source, preserves `/etc/swanctl`, restarts StrongSwan, and
+  reloads the configuration. The upgrade may interrupt VPN sessions and may
+  require a system reboot.
+- **Restart StrongSwan**: prompts for confirmation because active sessions may
+  be interrupted.
+- **Reload VPN Configuration**: runs `swanctl --load-all`.
+- **Verify PQ Key Exchange**: lists active security associations.
+- **Show StrongSwan Stats**: displays StrongSwan statistics and loaded algorithm
+  information.
+- **Follow StrongSwan Logs**: follows the service journal; press Ctrl-C to
+  return to the menu.
+- **Toggle all-port VPN client access to server**: defaults to disabled. When
+  enabled, authenticated VPN traffic from clients can reach all server ports
+  at `172.22.16.1`; enable it only if clients need server-hosted services, and
+  restrict exposed services with the host firewall. By default, an explicit
+  IPsec-scoped firewall rule blocks client traffic to this address, even if the
+  host's general input policy accepts traffic. The chosen state is saved across
+  reboots. On existing installations, the old unrestricted rule is removed the
+  first time this script is run after upgrading.
+- **Toggle client-to-client isolation**: defaults to blocked for all address
+  families enabled on the server. The firewall blocks forwarding between VPN
+  client addresses while continuing to allow client traffic to the internet.
+  Use this option only if clients need to communicate with one another through
+  the VPN server.
+- **Toggle new server-to-client connections**: defaults to blocked for all
+  enabled address families, both for server-originated traffic and traffic
+  forwarded from other server-side networks. Replies to connections initiated
+  by a VPN client remain allowed. Use this option only when clients need to
+  accept new connections from the server or its other networks.
+
+These firewall defaults reduce unsolicited reachability; they do not protect
+clients from a compromised server administrator. The VPN server terminates the
+tunnels and a root-compromised server can change its firewall or send traffic
+to connected clients. Keep the server trusted and patched, and use client-side
+firewall rules for protection that must remain effective if the server is
+compromised.
+
+## Verify the post-quantum exchange
+
+On the server, connect a client and run:
+
+```bash
+sudo swanctl --list-sas
+```
+
+Confirm the active IKE and ESP associations use the expected `ECP_384` and
+`ML_KEM_768` components. If no client is connected, there may be no active
+association to inspect.
+
+To inspect loaded plugins/algorithms and service logs:
+
+```bash
+sudo swanctl --stats
+sudo journalctl -u strongswan -f
+```
+
+The `--list-sas` output is the check for the negotiated connection; a successful
+build alone does not prove that a live client negotiated the required hybrid
+exchange.
+
+## Troubleshooting
+
+### The installer says the VPN domain does not resolve
+
+Check that the domain has an IPv4 DNS record pointing to the server. Choose
+**Wait 60 seconds** to allow propagation and retry, or quit and correct the DNS
+record before continuing.
+
+### The installer selected IPv4-only mode
+
+The installer falls back to IPv4-only mode if there is no route to its IPv6
+probe address or if it cannot establish a TCP connection to Cloudflare's public
+resolver over IPv6 port 443. Check the server's IPv6 route and outbound
+firewall/provider rules if you expected dual-stack operation. In IPv4-only mode,
+client IPv6 traffic is not tunneled and may use the client's ordinary network
+unless the client blocks it.
+
+### A client cannot connect
+
+1. Confirm UDP 500/4500 and ESP protocol 50 are allowed by both the provider
+   firewall and host firewall.
+2. Check that the client platform/app supports ML-KEM.
+3. Run `sudo swanctl --list-sas` and `sudo swanctl --stats` on the server.
+4. Follow logs with `sudo journalctl -u strongswan -f`.
+5. Confirm the VPN domain still resolves to the server.
+
+Do not resolve incompatibility by adding a classical-only proposal; use a
+client that supports the required hybrid exchange.
+
+## Project files
+
+- `post-quantum-ikev2-vpn.sh` — interactive server installer and existing-installation
+  management menus.
+- `README.md` — project documentation.
