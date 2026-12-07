@@ -698,6 +698,8 @@ if [[ ${#PREREQUISITE_PACKAGES[@]} -gt 0 ]]; then
     printf ' %s' "${PREREQUISITE_PACKAGES[@]}"
     echo
     if ! apt-get update ||
+       ! DEBIAN_FRONTEND=noninteractive apt-get \
+           -o Dpkg::Options::=--force-confold upgrade -y ||
        ! DEBIAN_FRONTEND=noninteractive apt-get install -y \
            "${PREREQUISITE_PACKAGES[@]}"; then
         echo "Error: Could not install all required prerequisite packages." >&2
@@ -1569,6 +1571,7 @@ txn_set_stage "installing-dependencies"
 echo "[1/6] Installing build dependencies..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
+apt-get -o Dpkg::Options::=--force-confold upgrade -y
 apt-get install -y build-essential wget ca-certificates openssl libgmp-dev \
     libssl-dev pkg-config libsystemd-dev iptables-persistent iproute2 \
     uuid-runtime python3

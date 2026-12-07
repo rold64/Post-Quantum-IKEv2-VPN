@@ -76,7 +76,8 @@ During first-time setup, the script:
    - CleanBrowsing Security Filter
    - Cloudflare + Quad9
    - Custom IPv4/IPv6 resolver addresses
-3. Installs build and firewall dependencies.
+3. Refreshes APT package lists, upgrades installed packages with
+   `apt-get upgrade -y`, and installs build and firewall dependencies.
 4. Builds StrongSwan with OpenSSL and ML-KEM support, resolving the systemd
    unit-install directory from `pkg-config` or standard Debian/Ubuntu paths. It
    also limits IPv4 IKE fragments to 576-byte IP datagrams for compatibility
@@ -121,8 +122,9 @@ the IPv4 IKE fragmentation setting used for the post-quantum exchange.
 ## Requirements
 
 - A fresh Debian or Ubuntu server with systemd and root access.
-- The installer automatically installs `util-linux` (`flock`) or `procps`
-  (`sysctl`) if either required tool is missing.
+- The installer refreshes APT package lists and upgrades installed packages
+  during first-time setup. If `flock` or `sysctl` is missing at startup, it also
+  updates and upgrades packages before installing `util-linux` or `procps`.
 - An interactive terminal; the installer is not designed for unattended use.
 - Internet access from the server to install build dependencies and download
   the StrongSwan source archive.
