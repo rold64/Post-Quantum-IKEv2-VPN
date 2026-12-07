@@ -1282,6 +1282,7 @@ txn_cleanup_failed_install() {
         "/etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12"
         "/root/vpn-profiles/${INITIAL_CLIENT}.p12.password"
         "/root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
+        "/root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
         "/root/vpn-profiles/${INITIAL_CLIENT}.sswan"
         "/root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
     )
@@ -1465,6 +1466,7 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12 ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.p12 ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig ||
+      -e /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.sswan ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.p12.password ]]; then
@@ -2027,14 +2029,41 @@ validate_client_name() {
 
 generate_mobileconfig() {
     local CLIENT_NAME="$1"
-    local CA_B64 P12_B64 P12_PASSWORD UUID_TOP UUID_VPN UUID_CA UUID_P12 IPV6_PROFILE_CONFIG=""
+    local PLATFORM="${2:-ios}"
+    local PROFILE_PATH PROFILE_DISPLAY_NAME VPN_DISPLAY_NAME VPN_USER_DEFINED_NAME
+    local CA_B64 P12_B64 P12_PASSWORD="" PKCS12_PASSWORD_CONFIG=""
+    local UUID_TOP UUID_VPN UUID_CA UUID_P12 IPV6_PROFILE_CONFIG=""
+
+    case "${PLATFORM}" in
+        ios)
+            PROFILE_PATH="${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+            PROFILE_DISPLAY_NAME="Post-Quantum IKEv2 (${CLIENT_NAME})"
+            VPN_DISPLAY_NAME="PQ IKEv2 VPN"
+            VPN_USER_DEFINED_NAME="PQ IKEv2 (${VPN_DOMAIN})"
+            P12_PASSWORD=$(cat "${OUT_DIR}/${CLIENT_NAME}.p12.password")
+            PKCS12_PASSWORD_CONFIG=$(cat <<EOF
+            <key>Password</key>
+            <string>${P12_PASSWORD}</string>
+EOF
+            )
+            ;;
+        macos)
+            PROFILE_PATH="${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
+            PROFILE_DISPLAY_NAME="Post-Quantum IKEv2 for macOS (${CLIENT_NAME})"
+            VPN_DISPLAY_NAME="PQ IKEv2 VPN (macOS)"
+            VPN_USER_DEFINED_NAME="PQ IKEv2 (${VPN_DOMAIN}) (macOS)"
+            ;;
+        *)
+            echo "Error: Unsupported Apple profile platform '${PLATFORM}'." >&2
+            return 1
+            ;;
+    esac
 
     if ! resolve_vpn_profile_endpoint; then
         return 1
     fi
     CA_B64=$(base64 -w 0 "${CA_CERT}")
     P12_B64=$(base64 -w 0 "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12")
-    P12_PASSWORD=$(cat "${OUT_DIR}/${CLIENT_NAME}.p12.password")
     UUID_TOP=$(uuidgen)
     UUID_VPN=$(uuidgen)
     UUID_CA=$(uuidgen)
@@ -2050,7 +2079,7 @@ EOF
         )
     fi
 
-    cat > "${OUT_DIR}/${CLIENT_NAME}.mobileconfig" <<EOF
+    cat > "${PROFILE_PATH}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -2086,8 +2115,7 @@ EOF
             <string>${CLIENT_NAME}</string>
             <key>PayloadIdentifier</key>
             <string>com.vpn.pq.client.${UUID_P12}</string>
-            <key>Password</key>
-            <string>${P12_PASSWORD}</string>
+${PKCS12_PASSWORD_CONFIG}
             <key>PayloadType</key>
             <string>com.apple.security.pkcs12</string>
             <key>PayloadUUID</key>
@@ -2159,7 +2187,7 @@ ${IPV6_PROFILE_CONFIG}
             <key>PayloadDescription</key>
             <string>Configures Post-Quantum IKEv2 VPN</string>
             <key>PayloadDisplayName</key>
-            <string>PQ IKEv2 VPN</string>
+            <string>${VPN_DISPLAY_NAME}</string>
             <key>PayloadIdentifier</key>
             <string>com.vpn.pq.ikev2.${UUID_VPN}</string>
             <key>PayloadType</key>
@@ -2169,13 +2197,13 @@ ${IPV6_PROFILE_CONFIG}
             <key>PayloadVersion</key>
             <integer>1</integer>
             <key>UserDefinedName</key>
-            <string>PQ IKEv2 (${VPN_DOMAIN})</string>
+            <string>${VPN_USER_DEFINED_NAME}</string>
             <key>VPNType</key>
             <string>IKEv2</string>
         </dict>
     </array>
     <key>PayloadDisplayName</key>
-    <string>Post-Quantum IKEv2 (${CLIENT_NAME})</string>
+    <string>${PROFILE_DISPLAY_NAME}</string>
     <key>PayloadIdentifier</key>
     <string>com.vpn.pq.profile.${UUID_TOP}</string>
     <key>PayloadRemovalDisallowed</key>
@@ -2189,7 +2217,7 @@ ${IPV6_PROFILE_CONFIG}
 </dict>
 </plist>
 EOF
-    chmod 600 "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+    chmod 600 "${PROFILE_PATH}"
 }
 
 generate_android_profile() {
@@ -2639,6 +2667,7 @@ show_client_profiles() {
     local SERVER_IP
     local PROFILE_FILES=(
         "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+        "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
         "${OUT_DIR}/${CLIENT_NAME}.p12.password"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
@@ -2656,9 +2685,12 @@ show_client_profiles() {
         generate_mobileconfig "${CLIENT_NAME}"
     fi
     if [[ ! -f "${PROFILE_FILES[1]}" ]]; then
+        generate_mobileconfig "${CLIENT_NAME}" macos
+    fi
+    if [[ ! -f "${PROFILE_FILES[2]}" ]]; then
         generate_android_profile "${CLIENT_NAME}"
     fi
-    if [[ ! -f "${PROFILE_FILES[3]}" ]]; then
+    if [[ ! -f "${PROFILE_FILES[4]}" ]]; then
         generate_linux_setup_script "${CLIENT_NAME}"
     fi
 
@@ -2697,6 +2729,7 @@ add_client() {
         "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
         "${OUT_DIR}/${CLIENT_NAME}.p12.password"
         "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+        "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
     )
@@ -2735,9 +2768,12 @@ add_client() {
     chmod 600 "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
 
     generate_mobileconfig "${CLIENT_NAME}"
+    generate_mobileconfig "${CLIENT_NAME}" macos
     generate_android_profile "${CLIENT_NAME}"
     generate_linux_setup_script "${CLIENT_NAME}"
-    echo "Apple profile saved to: ${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+    echo "iOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+    echo "macOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
+    echo "The macOS profile omits the PKCS#12 password; enter the password from ${OUT_DIR}/${CLIENT_NAME}.p12.password when prompted."
     echo "Android profile saved to: ${OUT_DIR}/${CLIENT_NAME}.sswan"
     echo "Linux setup script saved to: ${OUT_DIR}/${CLIENT_NAME}-linux.sh"
     echo "Android PKCS#12 password file: ${OUT_DIR}/${CLIENT_NAME}.p12.password"
@@ -2772,6 +2808,7 @@ revoke_client() {
     rm -f "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem" \
           "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" \
           "${OUT_DIR}/${CLIENT_NAME}.mobileconfig" \
+          "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig" \
           "${OUT_DIR}/${CLIENT_NAME}.sswan" \
           "${OUT_DIR}/${CLIENT_NAME}-linux.sh" \
           "${OUT_DIR}/${CLIENT_NAME}.p12.password"
@@ -2814,6 +2851,7 @@ cleanup_failed_client_creation() {
             "${SWAN_DIR}/pkcs12/${CLIENT_CREATE_NAME}.p12" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.p12.password" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.mobileconfig" \
+            "${OUT_DIR}/${CLIENT_CREATE_NAME}-macos.mobileconfig" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.sswan" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}-linux.sh"; then
             echo "Warning: Failed to remove all partial client files for '${CLIENT_CREATE_NAME}'." >&2
@@ -2872,7 +2910,8 @@ echo "================================================================="
 echo "Setup Complete!"
 installer_log_event INFO "First-time installation completed successfully."
 echo "Installer log: ${INSTALL_LOG}"
-echo "Initial Apple profile: /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
+echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
+echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
 echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}.sswan"
 echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
 echo "Android PKCS#12 password: /root/vpn-profiles/${INITIAL_CLIENT}.p12.password"
