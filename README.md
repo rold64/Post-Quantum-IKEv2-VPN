@@ -1,22 +1,22 @@
 # Post-Quantum IKEv2 VPN
 
-An interactive installer and management tool for a certificate-authenticated
-StrongSwan IKEv2 VPN server. The server and generated client profiles use a
-strict **hybrid classical + post-quantum key exchange**: ECP-384 combined with
-ML-KEM-768. The configuration does not offer a classical-only proposal as a
-fallback.
+**An interactive installer and management tool for a certificate-authenticated
+strongSwan VPN.**
 
-The installer configures IPv4 full-tunnel traffic and enables IPv6 tunneling
-when the server has working IPv6 connectivity. If not, it falls back to
-IPv4-only client profiles and networking.
+The server and generated client profiles require a hybrid key exchange
+combining classical ECP-384 with post-quantum ML-KEM-768. There is no
+classical-only fallback. The installer configures full-tunnel IPv4 and adds
+IPv6 when the server verifies end-to-end IPv6 connectivity; otherwise it
+automatically uses IPv4-only VPN profiles.
 
 ## Contents
 
-- [Security model](#security-model)
-- [Platform support](#platform-support)
-- [Requirements](#requirements)
 - [Prepare the server](#prepare-the-server)
 - [Install](#install)
+- [Requirements](#requirements)
+- [Security model](#security-model)
+- [Platform support](#platform-support)
+- [Use the management menus](#use-the-management-menus)
 - [Client profiles](#client-profiles)
 - [Manage clients](#manage-clients)
 - [Manage the server](#manage-the-server)
@@ -92,6 +92,9 @@ saved profiles if the server's IPv4 address changes.
 ## Requirements
 
 - A fresh Debian or Ubuntu server with systemd and root access.
+- `flock` from `util-linux` (included with standard Debian/Ubuntu server
+  installations); the installer uses it to prevent overlapping management
+  sessions.
 - An interactive terminal; the installer is not designed for unattended use.
 - Internet access from the server to install build dependencies and download
   the StrongSwan source archive.
@@ -137,7 +140,12 @@ installer consistent; also change `VPN_IPV6_SUBNET` if needed.
 2. Ensure the server has working IPv4 connectivity. IPv6 is optional; without
    working IPv6 connectivity, the VPN is configured in IPv4-only mode.
 3. Allow the VPN protocols listed above in the provider firewall.
-4. Transfer or clone this project onto the server.
+4. Transfer or clone this project onto the server. For example:
+
+   ```bash
+   git clone https://github.com/rold64/Post-Quantum-IKEv2-VPN.git
+   cd Post-Quantum-IKEv2-VPN
+   ```
 
 The setup process verifies the domain as soon as it is entered. If it does not
 resolve to IPv4, choose to wait 60 seconds and retry, retry immediately, or quit
@@ -145,11 +153,17 @@ the setup.
 
 ## Install
 
-From the project directory, run the installer in an interactive root shell:
+From the project directory on the server, start the installer in an interactive
+root shell:
 
 ```bash
 sudo bash post-quantum-ikev2-vpn.sh
 ```
+
+The installer is interactive; keep the terminal session open until it finishes.
+It checks the VPN domain's IPv4 DNS record, asks which DNS resolvers VPN clients
+should use, and detects whether the server can reach IPv6 destinations. If
+IPv6 is unavailable, setup continues in IPv4-only mode.
 
 During first-time setup, the script:
 
@@ -197,6 +211,29 @@ The server build version is set by `STRONGSWAN_VER` near the top of
 `post-quantum-ikev2-vpn.sh`. The separate **Upgrade Server** action downloads the
 latest stable StrongSwan source archive and upgrades system packages.
 
+## Use the management menus
+
+The initial install creates an `iphone-pq` client and prints the paths to its
+Apple, Android, and Linux profiles. To manage the server later, run the same
+installer again:
+
+```bash
+cd Post-Quantum-IKEv2-VPN
+sudo bash post-quantum-ikev2-vpn.sh
+```
+
+For a complete installation, the main menu offers:
+
+1. **Manage Clients** — add or revoke clients, list clients and active
+   connections, or retrieve profiles.
+2. **Manage Server** — upgrade/restart StrongSwan, reload configuration, inspect
+   connections and statistics, follow logs, or change firewall policies.
+3. **Exit** — leave without making a menu selection.
+
+The installer refreshes the installed `pq-vpn-client` helper from the script
+before opening the menus. The helper can also be run directly; see
+[Manage clients](#manage-clients).
+
 ## Client profiles
 
 All generated client files are stored on the server in:
@@ -231,13 +268,13 @@ commands for disabling either option.
 
 ### Get profiles from the server
 
-From the installer, choose **Manage Clients → Get client profiles** and enter
-the client name. The manager prepares any missing profile types and prints one
-`scp` command containing the available Apple, Android, Linux, and password
-files. It uses the first IPv4 address returned when resolving the configured
-VPN domain. With split-horizon DNS or multiple A records, verify that this is
-the address reachable by your local computer. Run the printed command from your
-local computer, not from the VPN server.
+In **Manage Clients**, choose **Get client profiles** and enter the client
+name. The manager prepares any missing profile types and prints one `scp`
+command containing the Apple, Android, Linux, and password files. It uses the
+first IPv4 address returned when resolving the configured VPN domain. With
+split-horizon DNS or multiple A records, verify that this is the address
+reachable by your local computer. Run the printed command from your local
+computer, not from the VPN server.
 
 The generated command assumes root SSH access to the server and saves the files
 to `~/Desktop/`. If root SSH is disabled, use an authorized SSH account and
@@ -251,22 +288,8 @@ scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT.mobileconfig ~/Desktop/
 
 ## Manage clients
 
-Run the setup script again as root on the server to open the existing
-installation menu:
-
-```bash
-sudo bash post-quantum-ikev2-vpn.sh
-```
-
-For a complete installation, the script detects the existing VPN, refreshes the
-installed client manager from the setup script, and opens **Manage Clients** or
-**Manage Server**. If it detects only a partial installation, it stops rather
-than overwriting existing credentials. Partial installations created by older
-script versions without a recovery journal still require manual inspection;
-the installer will not guess which existing credentials or system settings are
-safe to remove.
-
-The installed client manager is also available directly:
+From the main menu, choose **Manage Clients**. For quick or automated
+operations, use the installed `pq-vpn-client` command directly:
 
 ```bash
 sudo pq-vpn-client add CLIENT_NAME
@@ -277,8 +300,14 @@ sudo pq-vpn-client profiles CLIENT_NAME
 
 Replace `CLIENT_NAME` with the device's client identifier.
 
-Client names must be 1–64 characters and contain only letters, digits, hyphens,
-or underscores; the first character must be a letter or digit.
+Client names must be 1–64 characters, start with a letter or digit, and contain
+only letters, digits, hyphens, or underscores. For example, to add a phone and
+then prepare its profiles:
+
+```bash
+sudo pq-vpn-client add phone
+sudo pq-vpn-client profiles phone
+```
 
 | Action | Result |
 | --- | --- |
@@ -290,9 +319,15 @@ or underscores; the first character must be a letter or digit.
 Keep a secure backup of the server CA and configuration. Losing the CA private
 key prevents the server from issuing additional client certificates.
 
+On a complete installation, the setup script refreshes `pq-vpn-client` from
+the local project before showing the menus. If it finds only a partial
+installation, it refuses to overwrite credentials. Older partial installations
+without an install-recovery journal still need manual inspection; the script
+will not guess which files or settings are safe to remove.
+
 ## Manage the server
 
-From the existing-installation menu, choose **Manage Server**:
+From the main menu, choose **Manage Server**:
 
 - **Upgrade Server**: runs `apt-get full-upgrade`, builds and installs the latest
   stable StrongSwan source, preserves `/etc/swanctl`, restarts StrongSwan, and
