@@ -2100,6 +2100,10 @@ EOF
             <dict>
                 <key>AuthenticationMethod</key>
                 <string>Certificate</string>
+                <key>CertificateType</key>
+                <string>ECDSA384</string>
+                <key>ServerCertificateIssuerCommonName</key>
+                <string>PQ VPN Root CA</string>
                 <key>ChildSecurityAssociationParameters</key>
                 <dict>
                     <key>DiffieHellmanGroup</key>

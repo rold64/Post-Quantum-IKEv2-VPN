@@ -177,6 +177,9 @@ must support the required exchange. The project intentionally does not add a
 classical-only fallback to make an incompatible client connect.
 
 Client authentication uses certificates issued by the server's private CA.
+The Apple profile explicitly selects `ECDSA384` to match its P-384 client
+identity certificate; Apple's profile default is RSA when `CertificateType`
+is omitted.
 Client revocation updates the certificate revocation list (CRL), removes the
 client's stored credentials and generated profiles, and terminates its active
 VPN session.
