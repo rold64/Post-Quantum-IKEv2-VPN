@@ -1109,101 +1109,6 @@ txn_record_firewall_rule() {
     printf '%s\n' "$ID" >> "${INSTALL_TXN_DIR}/firewall.manifest"
 }
 
-txn_track_directory() {
-    local PATH_TO_TRACK="$1" ID ENTRY
-
-    while IFS= read -r ID; do
-        ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-        if [[ $(<"${ENTRY}/path") == "$PATH_TO_TRACK" ]]; then
-            return 0
-        fi
-    done < "${INSTALL_TXN_DIR}/manifest"
-
-    ID=$(printf '%06d' "$(($(wc -l < "${INSTALL_TXN_DIR}/manifest") + 1))")
-    ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-    mkdir -m 700 "$ENTRY"
-    printf '%s\n' "$PATH_TO_TRACK" > "${ENTRY}/path"
-    printf 'directory\n' > "${ENTRY}/kind"
-    if [[ -d $PATH_TO_TRACK ]]; then
-        printf '1\n' > "${ENTRY}/existed"
-    else
-        printf '0\n' > "${ENTRY}/existed"
-    fi
-    printf '%s\n' "$ID" >> "${INSTALL_TXN_DIR}/manifest"
-}
-
-txn_track_directory_metadata() {
-    local PATH_TO_TRACK="$1" ID ENTRY
-    while IFS= read -r ID; do
-        ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-        if [[ $(<"${ENTRY}/path") == "$PATH_TO_TRACK" ]]; then
-            [[ $(<"${ENTRY}/existed") == 1 && -d $PATH_TO_TRACK ]] &&
-                stat -c '%a %u %g' "$PATH_TO_TRACK" > "${ENTRY}/metadata"
-            return 0
-        fi
-    done < "${INSTALL_TXN_DIR}/manifest"
-    return 1
-}
-
-txn_track_directory_tree() {
-    local PATH_TO_TRACK="$1" PARENT INDEX
-    local -a PARENTS=()
-
-    PARENT="$PATH_TO_TRACK"
-    while [[ $PARENT != / ]]; do
-        PARENTS+=("$PARENT")
-        PARENT=$(dirname "$PARENT")
-    done
-    txn_track_directory /
-    for ((INDEX=${#PARENTS[@]}-1; INDEX >= 0; INDEX--)); do
-        txn_track_directory "${PARENTS[$INDEX]}"
-    done
-}
-
-txn_track_path() {
-    local PATH_TO_TRACK="$1" ID ENTRY
-
-    if [[ -d $PATH_TO_TRACK && ! -L $PATH_TO_TRACK ]]; then
-        echo "Error: Expected a file but found a directory at ${PATH_TO_TRACK}." >&2
-        return 1
-    fi
-
-    txn_track_directory_tree "$(dirname "$PATH_TO_TRACK")"
-
-    while IFS= read -r ID; do
-        ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-        if [[ $(<"${ENTRY}/path") == "$PATH_TO_TRACK" ]]; then
-            return 0
-        fi
-    done < "${INSTALL_TXN_DIR}/manifest"
-
-    ID=$(printf '%06d' "$(($(wc -l < "${INSTALL_TXN_DIR}/manifest") + 1))")
-    ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-    mkdir -m 700 "$ENTRY"
-    printf '%s\n' "$PATH_TO_TRACK" > "${ENTRY}/path"
-    printf 'file\n' > "${ENTRY}/kind"
-    if [[ -e $PATH_TO_TRACK || -L $PATH_TO_TRACK ]]; then
-        printf '1\n' > "${ENTRY}/existed"
-        cp -a -- "$PATH_TO_TRACK" "${ENTRY}/backup"
-    else
-        printf '0\n' > "${ENTRY}/existed"
-    fi
-    printf '%s\n' "$ID" >> "${INSTALL_TXN_DIR}/manifest"
-}
-
-txn_capture_sysctl() {
-    local KEY="$1" VALUE
-    VALUE=$(sysctl -n "$KEY")
-    printf '%s=%s\n' "$KEY" "$VALUE" >> "${INSTALL_TXN_DIR}/sysctls"
-}
-
-txn_capture_unit() {
-    local UNIT="$1" ACTIVE
-    ACTIVE=$(systemctl is-active "$UNIT" 2>/dev/null || true)
-    printf '%s\t%s\n' "$UNIT" "${ACTIVE:-inactive}" \
-        >> "${INSTALL_TXN_DIR}/units"
-}
-
 txn_remove_directory() {
     if [[ $INSTALL_TXN_DIR == /var/lib/pq-ikev2/install-in-progress &&
           -d $INSTALL_TXN_DIR ]]; then
@@ -1212,59 +1117,23 @@ txn_remove_directory() {
 }
 
 txn_begin() {
-    mkdir -p "$INSTALL_TXN_BASE"
-    chmod 700 "$INSTALL_TXN_BASE"
+    if [[ -L $INSTALL_TXN_BASE ]] ||
+       { [[ -e $INSTALL_TXN_BASE ]] && [[ ! -d $INSTALL_TXN_BASE ]]; }; then
+        echo "Error: ${INSTALL_TXN_BASE} must be a real directory." >&2
+        return 1
+    fi
+    mkdir -m 700 -p "$INSTALL_TXN_BASE"
+    if [[ $(stat -c '%a' "$INSTALL_TXN_BASE") != 700 ]]; then
+        echo "Error: ${INSTALL_TXN_BASE} must have permissions 700." >&2
+        return 1
+    fi
     mkdir -m 700 "$INSTALL_TXN_DIR"
-    mkdir -m 700 "${INSTALL_TXN_DIR}/entries" "${INSTALL_TXN_DIR}/firewall"
-    : > "${INSTALL_TXN_DIR}/manifest"
+    mkdir -m 700 "${INSTALL_TXN_DIR}/firewall"
     : > "${INSTALL_TXN_DIR}/firewall.manifest"
-    : > "${INSTALL_TXN_DIR}/sysctls"
-    : > "${INSTALL_TXN_DIR}/units"
+    : > "${INSTALL_TXN_DIR}/strongswan-files.manifest"
+    printf 'cleanup-v1\n' > "${INSTALL_TXN_DIR}/recovery-model"
     printf 'in-progress\n' > "${INSTALL_TXN_DIR}/status"
     INSTALL_TXN_ACTIVE=1
-
-    local PATH_TO_TRACK
-    for PATH_TO_TRACK in \
-        /etc/swanctl/pq-vpn-ipv6-enabled \
-        /etc/swanctl/private/ca-key.pem \
-        /etc/swanctl/x509ca/ca-cert.pem \
-        /etc/swanctl/private/server-key.pem \
-        /etc/swanctl/x509/server-cert.pem \
-        /etc/swanctl/x509crl/ca-crl.pem \
-        /etc/swanctl/swanctl.conf \
-        /etc/systemd/system/pq-vpn-server-ip.service \
-        /etc/sysctl.d/99-vpn-forward.conf \
-        /etc/iptables/rules.v4 \
-        /etc/iptables/rules.v6 \
-        /etc/ld.so.cache \
-        /etc/systemd/system/multi-user.target.wants/strongswan.service \
-        /etc/systemd/system/multi-user.target.wants/pq-vpn-server-ip.service \
-        /usr/local/bin/pq-vpn-client \
-        "/etc/swanctl/private/${INITIAL_CLIENT}-key.pem" \
-        "/etc/swanctl/x509/${INITIAL_CLIENT}-cert.pem" \
-        "/etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12" \
-        "/root/vpn-profiles/${INITIAL_CLIENT}.p12.password" \
-        "/root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig" \
-        "/root/vpn-profiles/${INITIAL_CLIENT}.sswan" \
-        "/root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"; do
-        txn_track_path "$PATH_TO_TRACK"
-    done
-    for PATH_TO_TRACK in \
-        /etc/swanctl/x509 \
-        /etc/swanctl/x509ca \
-        /etc/swanctl/x509crl \
-        /etc/swanctl/private \
-        /etc/swanctl/pkcs12 \
-        /etc/swanctl/revoked \
-        /root/vpn-profiles; do
-        txn_track_directory "$PATH_TO_TRACK"
-    done
-    txn_track_directory_metadata /etc/swanctl/private
-    txn_track_directory /usr/local/src
-
-    txn_capture_sysctl net.ipv4.ip_forward
-    txn_capture_unit strongswan
-    txn_capture_unit pq-vpn-server-ip.service
 }
 
 txn_set_stage() {
@@ -1273,30 +1142,35 @@ txn_set_stage() {
     installer_log_event INFO "Installation stage started."
 }
 
-txn_rollback() {
-    local FAILED=0 ID ENTRY PATH_TO_RESTORE KIND EXISTED KEY VALUE UNIT ACTIVE ARG
-    local MODE OWNER GROUP
-    local INDEX FIREWALL_COUNT=0 FIREWALL_ARG_COUNT=0 MANIFEST_COUNT=0
-    local -a FIREWALL_COMMAND=() FIREWALL_IDS=() MANIFEST_IDS=()
+txn_cleanup_failed_install() {
+    local FAILED=0 ID ENTRY ARG UNIT UNIT_STATE FILE_PATH
+    local INDEX FIREWALL_COUNT=0 FIREWALL_ARG_COUNT=0 FILE_COUNT=0 BUILD_PATH=""
+    local -a FIREWALL_COMMAND=() FIREWALL_IDS=() CHECK_COMMAND=()
+    local -a FILES_TO_REMOVE=() STRONGSWAN_FILES=()
 
     if [[ ! -d $INSTALL_TXN_DIR ]]; then
         return 0
     fi
-    printf 'rolling-back\n' > "${INSTALL_TXN_DIR}/status"
+    printf 'cleaning-up\n' > "${INSTALL_TXN_DIR}/status"
 
-    while IFS=$'\t' read -r UNIT ACTIVE; do
-        [[ -n $UNIT ]] || continue
-        if [[ $(systemctl is-active "$UNIT" 2>/dev/null || true) == active ]] &&
-           ! systemctl stop "$UNIT" >/dev/null 2>&1; then
-            echo "Rollback warning: could not stop ${UNIT} before restoring files." >&2
-            FAILED=1
+    for UNIT in pq-vpn-server-ip.service strongswan.service; do
+        if systemctl cat "$UNIT" >/dev/null 2>&1; then
+            if systemctl is-active --quiet "$UNIT" &&
+               ! systemctl stop "$UNIT" >/dev/null 2>&1; then
+                echo "Cleanup warning: could not stop ${UNIT}." >&2
+                FAILED=1
+            fi
+            UNIT_STATE=$(systemctl is-enabled "$UNIT" 2>/dev/null || true)
+            case "$UNIT_STATE" in
+                enabled|enabled-runtime|linked|linked-runtime)
+                    if ! systemctl disable "$UNIT" >/dev/null 2>&1; then
+                        echo "Cleanup warning: could not disable ${UNIT}." >&2
+                        FAILED=1
+                    fi
+                    ;;
+            esac
         fi
-    done < "${INSTALL_TXN_DIR}/units"
-    if [[ $FAILED -eq 1 ]]; then
-        printf 'rollback-failed\n' > "${INSTALL_TXN_DIR}/status"
-        echo "Rollback paused because an installer-started service could not be stopped." >&2
-        return 1
-    fi
+    done
 
     if [[ -s ${INSTALL_TXN_DIR}/firewall.manifest ]]; then
         while IFS= read -r ID || [[ -n ${ID:-} ]]; do
@@ -1307,7 +1181,7 @@ txn_rollback() {
             ID="${FIREWALL_IDS[$INDEX]}"
             ENTRY="${INSTALL_TXN_DIR}/firewall/${ID}"
             if [[ ! -s $ENTRY ]]; then
-                echo "Rollback warning: firewall recovery entry ${ID} is empty." >&2
+                echo "Cleanup warning: firewall recovery entry ${ID} is empty." >&2
                 FAILED=1
                 continue
             fi
@@ -1318,11 +1192,11 @@ txn_rollback() {
                 FIREWALL_ARG_COUNT=$((FIREWALL_ARG_COUNT + 1))
             done < "$ENTRY"
             if [[ $FIREWALL_ARG_COUNT -lt 2 ]]; then
-                echo "Rollback warning: firewall recovery entry ${ID} is malformed." >&2
+                echo "Cleanup warning: firewall recovery entry ${ID} is malformed." >&2
                 FAILED=1
                 continue
             fi
-            local -a CHECK_COMMAND=("${FIREWALL_COMMAND[@]}")
+            CHECK_COMMAND=("${FIREWALL_COMMAND[@]}")
             local ACTION_INDEX
             for ACTION_INDEX in "${!CHECK_COMMAND[@]}"; do
                 if [[ ${CHECK_COMMAND[$ACTION_INDEX]} == -D ]]; then
@@ -1332,88 +1206,94 @@ txn_rollback() {
             done
             if "${CHECK_COMMAND[@]}" >/dev/null 2>&1 &&
                ! "${FIREWALL_COMMAND[@]}"; then
-                echo "Rollback warning: could not remove a firewall rule added by this attempt." >&2
+                echo "Cleanup warning: could not remove a firewall rule added by this attempt." >&2
                 FAILED=1
             fi
         done
     fi
 
-    if [[ -s ${INSTALL_TXN_DIR}/manifest ]]; then
-        while IFS= read -r ID || [[ -n ${ID:-} ]]; do
-            MANIFEST_IDS+=("$ID")
-            MANIFEST_COUNT=$((MANIFEST_COUNT + 1))
-        done < "${INSTALL_TXN_DIR}/manifest"
-        for ((INDEX=MANIFEST_COUNT-1; INDEX >= 0; INDEX--)); do
-            ID="${MANIFEST_IDS[$INDEX]}"
-            ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-            PATH_TO_RESTORE=$(<"${ENTRY}/path")
-            KIND=$(<"${ENTRY}/kind")
-            EXISTED=$(<"${ENTRY}/existed")
-            if [[ $KIND == file ]]; then
-                if [[ $EXISTED == 1 ]]; then
-                    if ! { rm -f -- "$PATH_TO_RESTORE" &&
-                           cp -a -- "${ENTRY}/backup" "$PATH_TO_RESTORE"; }; then
-                        echo "Rollback warning: could not restore ${PATH_TO_RESTORE}." >&2
+    FILES_TO_REMOVE=(
+        /etc/swanctl/pq-vpn-ipv6-enabled
+        /etc/swanctl/private/ca-key.pem
+        /etc/swanctl/x509ca/ca-cert.pem
+        /etc/swanctl/private/server-key.pem
+        /etc/swanctl/x509/server-cert.pem
+        /etc/swanctl/x509crl/ca-crl.pem
+        /etc/swanctl/swanctl.conf
+        /etc/systemd/system/pq-vpn-server-ip.service
+        /etc/sysctl.d/99-vpn-forward.conf
+        /usr/local/bin/pq-vpn-client
+        "/etc/swanctl/private/${INITIAL_CLIENT}-key.pem"
+        "/etc/swanctl/x509/${INITIAL_CLIENT}-cert.pem"
+        "/etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12"
+        "/root/vpn-profiles/${INITIAL_CLIENT}.p12.password"
+        "/root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
+        "/root/vpn-profiles/${INITIAL_CLIENT}.sswan"
+        "/root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
+    )
+    for ENTRY in "${FILES_TO_REMOVE[@]}"; do
+        if { [[ -e $ENTRY ]] || [[ -L $ENTRY ]]; } &&
+           ! rm -f -- "$ENTRY"; then
+            echo "Cleanup warning: could not remove ${ENTRY}." >&2
+            FAILED=1
+        fi
+    done
+
+    if [[ -s ${INSTALL_TXN_DIR}/strongswan-files.manifest ]]; then
+        while IFS= read -r FILE_PATH || [[ -n ${FILE_PATH:-} ]]; do
+            STRONGSWAN_FILES+=("$FILE_PATH")
+            FILE_COUNT=$((FILE_COUNT + 1))
+        done < "${INSTALL_TXN_DIR}/strongswan-files.manifest"
+        for ((INDEX=FILE_COUNT-1; INDEX >= 0; INDEX--)); do
+            FILE_PATH="${STRONGSWAN_FILES[$INDEX]}"
+            case "$FILE_PATH" in
+                /usr/*|/lib/*|/etc/strongswan*|/etc/swanctl/*)
+                    if { [[ -e $FILE_PATH ]] || [[ -L $FILE_PATH ]]; } &&
+                       ! rm -f -- "$FILE_PATH"; then
+                        echo "Cleanup warning: could not remove ${FILE_PATH}." >&2
                         FAILED=1
                     fi
-                elif ! rm -f -- "$PATH_TO_RESTORE"; then
-                    echo "Rollback warning: could not remove ${PATH_TO_RESTORE}." >&2
+                    ;;
+                *)
+                    echo "Cleanup warning: refusing unexpected StrongSwan path ${FILE_PATH}." >&2
                     FAILED=1
-                fi
-            elif [[ $EXISTED == 0 && -d $PATH_TO_RESTORE ]] &&
-                 ! rmdir -- "$PATH_TO_RESTORE" 2>/dev/null; then
-                :
-            elif [[ $EXISTED == 1 && -f ${ENTRY}/metadata && -d $PATH_TO_RESTORE ]]; then
-                read -r MODE OWNER GROUP < "${ENTRY}/metadata"
-                if ! chown "${OWNER}:${GROUP}" "$PATH_TO_RESTORE" ||
-                   ! chmod "$MODE" "$PATH_TO_RESTORE"; then
-                    echo "Rollback warning: could not restore directory metadata for ${PATH_TO_RESTORE}." >&2
-                    FAILED=1
-                fi
-            fi
+                    ;;
+            esac
         done
     fi
 
-    while IFS= read -r KEY VALUE; do
-        [[ -n $KEY ]] || continue
-        if ! sysctl -w "${KEY}=${VALUE}" >/dev/null; then
-            echo "Rollback warning: could not restore sysctl ${KEY}." >&2
-            FAILED=1
-        fi
-    done < <(sed 's/=/ /' "${INSTALL_TXN_DIR}/sysctls")
-
     if ! systemctl daemon-reload; then
-        echo "Rollback warning: systemd daemon-reload failed." >&2
+        echo "Cleanup warning: systemd daemon-reload failed." >&2
         FAILED=1
     fi
-
-    while IFS=$'\t' read -r UNIT ACTIVE; do
-        [[ -n $UNIT ]] || continue
-        if [[ $ACTIVE == active ]]; then
-            systemctl restart "$UNIT" >/dev/null 2>&1 || FAILED=1
-        else
-            systemctl stop "$UNIT" >/dev/null 2>&1 || true
-        fi
-    done < "${INSTALL_TXN_DIR}/units"
-
     if command -v ldconfig >/dev/null 2>&1 && ! ldconfig; then
-        echo "Rollback warning: ldconfig failed after restoring installed files." >&2
+        echo "Cleanup warning: ldconfig failed after removing StrongSwan files." >&2
         FAILED=1
+    fi
+    if [[ -r ${INSTALL_TXN_DIR}/build-dir ]]; then
+        read -r BUILD_PATH < "${INSTALL_TXN_DIR}/build-dir"
+        if [[ $BUILD_PATH == /usr/local/src/pq-vpn-install.* &&
+              -d $BUILD_PATH ]] &&
+           ! rm -rf -- "$BUILD_PATH"; then
+            echo "Cleanup warning: could not remove temporary build directory ${BUILD_PATH}." >&2
+            FAILED=1
+        fi
     fi
 
     if [[ $FAILED -eq 1 ]]; then
-        printf 'rollback-failed\n' > "${INSTALL_TXN_DIR}/status"
-        echo "Rollback was incomplete. Recovery data remains at ${INSTALL_TXN_DIR}." >&2
+        printf 'cleanup-failed\n' > "${INSTALL_TXN_DIR}/status"
+        echo "Cleanup was incomplete. Recovery data remains at ${INSTALL_TXN_DIR}." >&2
         return 1
     fi
 
     if ! txn_remove_directory; then
-        printf 'rollback-failed\n' > "${INSTALL_TXN_DIR}/status"
-        echo "Rollback warning: could not remove the recovery record." >&2
+        printf 'cleanup-failed\n' > "${INSTALL_TXN_DIR}/status"
+        echo "Cleanup warning: could not remove the recovery record." >&2
         return 1
     fi
     INSTALL_TXN_ACTIVE=0
-    echo "Installer-owned changes were rolled back. Packages installed by apt may remain."
+    echo "VPN configuration and firewall changes from this attempt were cleaned up."
+    echo "Installed packages and runtime kernel settings may remain."
 }
 
 cleanup_install_build() {
@@ -1431,8 +1311,8 @@ handle_install_exit() {
     local STATUS=$?
     trap - EXIT INT TERM HUP
     if [[ ${INSTALL_TXN_ACTIVE:-0} -eq 1 && $STATUS -ne 0 ]]; then
-        echo "Installation failed; rolling back changes made by this attempt." >&2
-        txn_rollback || true
+        echo "Installation failed; cleaning up VPN configuration and firewall changes." >&2
+        txn_cleanup_failed_install || true
     fi
     cleanup_install_build
     exit "$STATUS"
@@ -1471,23 +1351,31 @@ check_vpn_domain_resolution() {
 if [[ -d $INSTALL_TXN_DIR ]]; then
     TXN_STATUS=unknown
     TXN_STAGE=unknown
+    TXN_RECOVERY_MODEL=""
     [[ -r ${INSTALL_TXN_DIR}/status ]] &&
         read -r TXN_STATUS < "${INSTALL_TXN_DIR}/status"
     [[ -r ${INSTALL_TXN_DIR}/stage ]] &&
         read -r TXN_STAGE < "${INSTALL_TXN_DIR}/stage"
+    [[ -r ${INSTALL_TXN_DIR}/recovery-model ]] &&
+        read -r TXN_RECOVERY_MODEL < "${INSTALL_TXN_DIR}/recovery-model"
     if [[ ! -e ${INSTALL_TXN_DIR}/stage ]]; then
         echo "Discarding an incomplete recovery record; setup had not started changing the system."
         txn_remove_directory
     elif [[ $TXN_STATUS == committed ]]; then
         txn_remove_directory
+    elif [[ $TXN_RECOVERY_MODEL != cleanup-v1 ]]; then
+        echo "Error: A legacy recovery journal from an older installer version was found."
+        echo "This version uses a simpler cleanup and cannot safely interpret that journal."
+        echo "Keep it intact and recover with the installer version that created it."
+        exit 1
     else
         echo "An interrupted first-time installation was recorded."
         echo "Last stage: ${TXN_STAGE}"
-        echo "Rollback can restore files and settings changed by that attempt; apt packages may remain."
-        read -r -p "Roll back the interrupted attempt now? [y/N]: " RECOVER_ACTION
+        echo "Cleanup removes generated VPN configuration and firewall rules; packages and kernel settings may remain."
+        read -r -p "Clean up the interrupted attempt now? [y/N]: " RECOVER_ACTION
         case "$RECOVER_ACTION" in
             y|Y|yes|YES)
-                txn_rollback || exit 1
+                txn_cleanup_failed_install || exit 1
                 echo "Rerun the installer to start a fresh setup."
                 exit 0
                 ;;
@@ -1514,6 +1402,7 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /etc/swanctl/private/server-key.pem ||
       -e /etc/swanctl/x509ca/ca-cert.pem ||
       -e /etc/swanctl/x509/server-cert.pem ||
+      -e /etc/swanctl/x509crl/ca-crl.pem ||
       -e /etc/swanctl/pq-vpn-ipv6-enabled ||
       -e /etc/systemd/system/pq-vpn-server-ip.service ||
       -e /etc/sysctl.d/99-vpn-forward.conf ||
@@ -1527,6 +1416,12 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.p12.password ]]; then
     echo "Error: A partial VPN installation was detected."
     echo "Refusing to rerun setup because it could overwrite existing VPN credentials."
+    exit 1
+fi
+if [[ -d /etc/swanctl/private ]] &&
+   [[ $(stat -c '%a' /etc/swanctl/private) != 700 ]]; then
+    echo "Error: /etc/swanctl/private already exists with permissions other than 700."
+    echo "Refusing setup because simplified cleanup does not restore directory metadata."
     exit 1
 fi
 
@@ -1598,6 +1493,19 @@ if ! command -v apt-get >/dev/null || ! command -v systemctl >/dev/null ||
     echo "Error: This installer requires a Debian/Ubuntu system with systemd."
     exit 1
 fi
+if systemctl is-active --quiet strongswan.service; then
+    echo "Error: The strongSwan service is already active."
+    echo "Stop and inspect the existing service before starting a fresh installation."
+    exit 1
+fi
+STRONGSWAN_UNIT_STATE=$(systemctl is-enabled strongswan.service 2>/dev/null || true)
+case "$STRONGSWAN_UNIT_STATE" in
+    enabled|enabled-runtime|linked|linked-runtime)
+        echo "Error: The strongSwan service is already enabled."
+        echo "Disable and inspect the existing service before starting a fresh installation."
+        exit 1
+        ;;
+esac
 
 trap handle_install_exit EXIT
 trap 'exit 130' INT
@@ -1672,11 +1580,6 @@ then
     echo "Warning: IPv6 routing exists via ${WAN6_IFACE}, but end-to-end IPv6 connectivity failed; continuing in IPv4-only mode."
 else
     echo "IPv6 connectivity verified; configuring dual-stack VPN support."
-fi
-if [[ $IPV6_ENABLED -eq 1 ]]; then
-    txn_capture_sysctl net.ipv6.conf.all.forwarding
-    txn_capture_sysctl net.ipv6.conf.default.forwarding
-    txn_capture_sysctl "net.ipv6.conf.${WAN6_IFACE}.accept_ra"
 fi
 if [[ $IPV6_ENABLED -eq 0 ]]; then
     DNS_SERVERS=$(python3 - "$DNS_SERVERS" <<'PY'
@@ -1775,6 +1678,7 @@ echo "[2/6] Compiling strongSwan ${STRONGSWAN_VER} with ML-KEM & OpenSSL support
 txn_set_stage "building-strongswan"
 mkdir -p /usr/local/src
 BUILD_DIR=$(mktemp -d /usr/local/src/pq-vpn-install.XXXXXX)
+printf '%s\n' "$BUILD_DIR" > "${INSTALL_TXN_DIR}/build-dir"
 ARCHIVE="${BUILD_DIR}/strongswan-${STRONGSWAN_VER}.tar.bz2"
 wget -q -O "$ARCHIVE" "https://download.strongswan.org/strongswan-${STRONGSWAN_VER}.tar.bz2"
 tar -xjf "$ARCHIVE" -C "$BUILD_DIR"
@@ -1793,10 +1697,27 @@ fi
 make -j"$(nproc)"
 INSTALL_STAGE="${BUILD_DIR}/stage"
 make install DESTDIR="$INSTALL_STAGE"
+while IFS= read -r -d '' STAGED_FILE; do
+    INSTALL_DESTINATION="/${STAGED_FILE#"$INSTALL_STAGE"/}"
+    if [[ -e $INSTALL_DESTINATION || -L $INSTALL_DESTINATION ]]; then
+        echo "Error: StrongSwan install would overwrite existing ${INSTALL_DESTINATION}."
+        echo "Remove or reconcile the existing file before starting a fresh installation."
+        exit 1
+    fi
+    case "$INSTALL_DESTINATION" in
+        /usr/*|/lib/*|/etc/strongswan*|/etc/swanctl/*)
+            printf '%s\n' "$INSTALL_DESTINATION" \
+                >> "${INSTALL_TXN_DIR}/strongswan-files.manifest"
+            ;;
+        *)
+            echo "Error: StrongSwan install produced an unexpected path: ${INSTALL_DESTINATION}."
+            exit 1
+            ;;
+    esac
+done < <(find "$INSTALL_STAGE" \( -type f -o -type l \) -print0)
 while IFS= read -r -d '' STAGED_DIRECTORY; do
     [[ $STAGED_DIRECTORY == "$INSTALL_STAGE" ]] && continue
     INSTALL_DESTINATION="/${STAGED_DIRECTORY#"$INSTALL_STAGE"/}"
-    txn_track_directory_tree "$INSTALL_DESTINATION"
     if [[ ! -d $INSTALL_DESTINATION ]]; then
         mkdir -p -- "$INSTALL_DESTINATION"
         chown --reference="$STAGED_DIRECTORY" "$INSTALL_DESTINATION"
@@ -1805,7 +1726,6 @@ while IFS= read -r -d '' STAGED_DIRECTORY; do
 done < <(find "$INSTALL_STAGE" -type d -print0)
 while IFS= read -r -d '' STAGED_FILE; do
     INSTALL_DESTINATION="/${STAGED_FILE#"$INSTALL_STAGE"/}"
-    txn_track_path "$INSTALL_DESTINATION"
     mkdir -p -- "$(dirname "$INSTALL_DESTINATION")"
     cp -a -- "$STAGED_FILE" "$INSTALL_DESTINATION"
 done < <(find "$INSTALL_STAGE" \( -type f -o -type l \) -print0)
@@ -1972,7 +1892,6 @@ if ! set_server_to_client_state DROP; then
     echo "Error: Could not install the default client-initiated-only firewall rules."
     exit 1
 fi
-netfilter-persistent save
 
 txn_set_stage "starting-strongswan"
 systemctl enable --now strongswan
@@ -2875,6 +2794,10 @@ printf 'committed\n' > "${INSTALL_TXN_DIR}/status"
 INSTALL_TXN_ACTIVE=0
 if ! txn_remove_directory; then
     echo "Warning: Setup completed, but the committed recovery data could not be removed." >&2
+fi
+if ! netfilter-persistent save; then
+    echo "Warning: Setup completed, but the firewall rules could not be saved for reboot." >&2
+    installer_log_event WARN "Firewall rules were not persisted."
 fi
 cleanup_install_build
 trap - EXIT INT TERM

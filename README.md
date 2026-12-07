@@ -87,20 +87,22 @@ During first-time setup, the script:
    profiles.
 
 Before installing dependencies or changing server configuration, first-time
-setup creates a root-only journal at
-`/var/lib/pq-ikev2/install-in-progress`. It backs up installer-managed files
-and records the prior sysctl values, service state, and firewall rules it adds.
-StrongSwan is staged before its files are installed, so a failed install can
-restore files it would otherwise overwrite. On ordinary errors or catchable
-termination signals, the installer attempts to roll back these changes.
+setup creates a root-only recovery marker at
+`/var/lib/pq-ikev2/install-in-progress`. If setup fails or is interrupted,
+cleanup stops/disables the services started by the attempt, removes its known
+VPN configuration and profiles, removes StrongSwan files installed by that
+attempt, and deletes firewall rules added during that run. Before installing
+StrongSwan files, setup refuses to overwrite a file already present at a
+destination. This is intentionally best-effort cleanup, not a full system
+restore: `apt` packages and runtime kernel forwarding settings are not reset,
+and empty directories may be left behind.
 
-After a forced interruption or incomplete rollback, run the installer again
-and confirm the recovery prompt. Recovery rolls back the attempt and exits;
-rerun setup to start fresh (it does not resume at the failed step). Packages
-installed by `apt` may remain installed. If rollback reports an error, leave
-the recovery directory in place and resolve the reported problem before
-retrying. Older partial installations without a journal cannot be safely
-rolled back automatically.
+After a forced interruption or incomplete cleanup, run the installer again
+and confirm the cleanup prompt. Cleanup exits when done; rerun setup to start
+fresh. If cleanup reports an error, leave the recovery directory in place and
+resolve the reported problem before retrying. Journals created by older
+installer versions are preserved and must be handled with the version that
+created them.
 
 To avoid taking over unrelated configuration, fresh setup also stops if it
 finds existing VPN credentials/configuration, the configured server address
@@ -329,8 +331,8 @@ key prevents the server from issuing additional client certificates.
 
 On a complete installation, the setup script refreshes `pq-vpn-client` from
 the local project before showing the menus. If it finds only a partial
-installation, it refuses to overwrite credentials. Older partial installations
-without an install-recovery journal still need manual inspection; the script
+installation, it refuses to overwrite credentials. Partial installations
+without a recognized recovery marker still need manual inspection; the script
 will not guess which files or settings are safe to remove.
 
 ## Manage the server
