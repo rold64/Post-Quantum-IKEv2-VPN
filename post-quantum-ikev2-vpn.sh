@@ -1763,16 +1763,20 @@ pki --signcrl --cacert /etc/swanctl/x509ca/ca-cert.pem \
 echo "[4/6] Writing /etc/swanctl/swanctl.conf with RFC 9370 (ECP384 + ML-KEM-768)..."
 txn_set_stage "writing-server-configuration"
 IPV6_LOCAL_TS=""
-IPV6_POOL_SUFFIX=""
+VPN_POOL_NAMES="primary-pool"
+IPV6_POOL_CONFIG=""
 if [[ $IPV6_ENABLED -eq 1 ]]; then
     IPV6_LOCAL_TS=", ::/0"
-    IPV6_POOL_SUFFIX=", ${VPN_IPV6_SUBNET}"
+    VPN_POOL_NAMES+=", ipv6-pool"
+    IPV6_POOL_CONFIG="    ipv6-pool {
+        addrs = ${VPN_IPV6_SUBNET}
+    }"
 fi
 cat > /etc/swanctl/swanctl.conf <<EOF
 connections {
     ikev2-pq {
         version = 2
-        pools = primary-pool
+        pools = ${VPN_POOL_NAMES}
         fragmentation = yes
         dpd_delay = 30s
         # Classical ECP-384 + Post-Quantum ML-KEM-768 (RFC 9370)
@@ -1798,9 +1802,10 @@ connections {
 
 pools {
     primary-pool {
-        addrs = ${VPN_CLIENT_POOL}${IPV6_POOL_SUFFIX}
+        addrs = ${VPN_CLIENT_POOL}
         dns = ${DNS_SERVERS}
     }
+${IPV6_POOL_CONFIG}
 }
 EOF
 

@@ -79,7 +79,8 @@ During first-time setup, the script:
 3. Installs build and firewall dependencies.
 4. Builds StrongSwan with OpenSSL and ML-KEM support, resolving the systemd
    unit-install directory from `pkg-config` or standard Debian/Ubuntu paths.
-5. Creates the CA, server certificate, VPN pools, and strict hybrid proposals.
+5. Creates the CA, server certificate, separate IPv4 and IPv6 VPN pools when
+   IPv6 is enabled, and strict hybrid proposals.
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
    firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
    available.
