@@ -99,6 +99,54 @@ systemd_unit_directory() {
     return 1
 }
 
+write_pq_ike_fragmentation_config() {
+    cat > "$1" <<'EOF'
+charon {
+    fragment_size_v4 = 576
+}
+EOF
+}
+
+ensure_pq_ike_fragmentation_config() {
+    local CONFIG_FILE="/etc/strongswan.d/pq-vpn.conf" CONFIG_TMP
+
+    if ! mkdir -p /etc/strongswan.d; then
+        echo "Error: Could not create /etc/strongswan.d." >&2
+        return 1
+    fi
+    if ! CONFIG_TMP=$(mktemp /etc/strongswan.d/pq-vpn.conf.XXXXXX); then
+        echo "Error: Could not create the IPv4 IKE fragmentation configuration." >&2
+        return 1
+    fi
+    if ! write_pq_ike_fragmentation_config "$CONFIG_TMP" ||
+       ! chmod 644 "$CONFIG_TMP"; then
+        rm -f -- "$CONFIG_TMP"
+        echo "Error: Could not prepare the IPv4 IKE fragmentation configuration." >&2
+        return 1
+    fi
+    if [[ -e $CONFIG_FILE || -L $CONFIG_FILE ]]; then
+        if cmp -s "$CONFIG_TMP" "$CONFIG_FILE"; then
+            if ! rm -f -- "$CONFIG_TMP"; then
+                echo "Error: Could not remove temporary configuration ${CONFIG_TMP}." >&2
+                return 1
+            fi
+            return 0
+        fi
+        if ! rm -f -- "$CONFIG_TMP"; then
+            echo "Error: Could not remove temporary configuration ${CONFIG_TMP}." >&2
+        fi
+        echo "Error: ${CONFIG_FILE} exists with different settings; refusing to overwrite it." >&2
+        return 1
+    fi
+    if ! mv -- "$CONFIG_TMP" "$CONFIG_FILE"; then
+        if ! rm -f -- "$CONFIG_TMP"; then
+            echo "Error: Could not remove temporary configuration ${CONFIG_TMP}." >&2
+        fi
+        echo "Error: Could not install ${CONFIG_FILE}." >&2
+        return 1
+    fi
+}
+
 if [[ -n $INSTALL_LOG ]]; then
     set -E
     trap 'installer_error_trap "$?" "$BASH_COMMAND"' ERR
@@ -902,6 +950,10 @@ upgrade_server() {
         echo "Error: Could not restore the VPN configuration and credentials after installation."
         return 1
     fi
+    if ! ensure_pq_ike_fragmentation_config; then
+        echo "Error: StrongSwan was upgraded, but its IPv4 IKE fragmentation setting could not be applied."
+        return 1
+    fi
 
     if ! systemctl daemon-reload ||
        ! systemctl restart strongswan ||
@@ -1697,6 +1749,8 @@ fi
 make -j"$(nproc)"
 INSTALL_STAGE="${BUILD_DIR}/stage"
 make install DESTDIR="$INSTALL_STAGE"
+mkdir -p "${INSTALL_STAGE}/etc/strongswan.d"
+write_pq_ike_fragmentation_config "${INSTALL_STAGE}/etc/strongswan.d/pq-vpn.conf"
 while IFS= read -r -d '' STAGED_FILE; do
     INSTALL_DESTINATION="/${STAGED_FILE#"$INSTALL_STAGE"/}"
     if [[ -e $INSTALL_DESTINATION || -L $INSTALL_DESTINATION ]]; then

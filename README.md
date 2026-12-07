@@ -78,7 +78,9 @@ During first-time setup, the script:
    - Custom IPv4/IPv6 resolver addresses
 3. Installs build and firewall dependencies.
 4. Builds StrongSwan with OpenSSL and ML-KEM support, resolving the systemd
-   unit-install directory from `pkg-config` or standard Debian/Ubuntu paths.
+   unit-install directory from `pkg-config` or standard Debian/Ubuntu paths. It
+   also limits IPv4 IKE fragments to 576-byte IP datagrams for compatibility
+   with mobile/NAT paths during the larger post-quantum key exchange.
 5. Creates the CA, server certificate, separate IPv4 and IPv6 VPN pools when
    IPv6 is enabled, and strict hybrid proposals.
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
@@ -112,7 +114,9 @@ and reconcile those items before retrying.
 
 The server build version is set by `STRONGSWAN_VER` near the top of
 `post-quantum-ikev2-vpn.sh`. The separate **Upgrade Server** action downloads the
-latest stable StrongSwan source archive and upgrades system packages.
+latest stable StrongSwan source archive and upgrades system packages. On an
+existing server, the current installer’s **Upgrade Server** action also applies
+the IPv4 IKE fragmentation setting used for the post-quantum exchange.
 
 ## Requirements
 
