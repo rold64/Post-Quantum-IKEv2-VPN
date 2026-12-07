@@ -56,6 +56,14 @@ It checks the VPN domain's IPv4 DNS record, asks which DNS resolvers VPN clients
 should use, and detects whether the server can reach IPv6 destinations. If
 IPv6 is unavailable, setup continues in IPv4-only mode.
 
+Each interactive installer run as root writes a log to
+`/var/log/pq-ikev2/installer-<timestamp>-<pid>.log`. The log contains
+timestamped installation-stage and failure markers, plus captured installer
+and child-process output, including warnings and errors. If a run fails, the
+installer prints the log's exact path. The log directory is accessible only to
+root, and log files use mode `0600`; keep them private when sharing diagnostic
+information.
+
 During first-time setup, the script:
 
 1. Prompts for the VPN domain and verifies IPv4 DNS resolution.
@@ -69,7 +77,8 @@ During first-time setup, the script:
    - Cloudflare + Quad9
    - Custom IPv4/IPv6 resolver addresses
 3. Installs build and firewall dependencies.
-4. Builds StrongSwan with OpenSSL and ML-KEM support.
+4. Builds StrongSwan with OpenSSL and ML-KEM support, resolving the systemd
+   unit-install directory from `pkg-config` or standard Debian/Ubuntu paths.
 5. Creates the CA, server certificate, VPN pools, and strict hybrid proposals.
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
    firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
@@ -105,9 +114,8 @@ latest stable StrongSwan source archive and upgrades system packages.
 ## Requirements
 
 - A fresh Debian or Ubuntu server with systemd and root access.
-- `flock` from `util-linux` (included with standard Debian/Ubuntu server
-  installations); the installer uses it to prevent overlapping management
-  sessions.
+- The installer automatically installs `util-linux` (`flock`) or `procps`
+  (`sysctl`) if either required tool is missing.
 - An interactive terminal; the installer is not designed for unattended use.
 - Internet access from the server to install build dependencies and download
   the StrongSwan source archive.

@@ -2,6 +2,109 @@
 set -euo pipefail
 umask 077
 
+INSTALL_LOG_DIR="/var/log/pq-ikev2"
+INSTALL_LOG="${PQ_IKEV2_INSTALL_LOG:-}"
+if [[ ${PQ_IKEV2_LOGGED:-0} != 1 || -z $INSTALL_LOG ]] &&
+   [[ $EUID -eq 0 && -t 0 ]]; then
+    if [[ -L $INSTALL_LOG_DIR ]] ||
+       ! install -d -o root -g root -m 700 "$INSTALL_LOG_DIR" ||
+       ! chown root:root "$INSTALL_LOG_DIR" ||
+       ! chmod 700 "$INSTALL_LOG_DIR"; then
+        echo "Error: Could not create the installer log directory: ${INSTALL_LOG_DIR}." >&2
+        exit 1
+    fi
+    LOG_TIMESTAMP=$(date -u '+%Y%m%dT%H%M%SZ') || {
+        echo "Error: Could not determine the time for the installer log filename." >&2
+        exit 1
+    }
+    INSTALL_LOG="${INSTALL_LOG_DIR}/installer-${LOG_TIMESTAMP}-$$.log"
+    if ! (umask 077; set -o noclobber; : > "$INSTALL_LOG") ||
+       ! chmod 600 "$INSTALL_LOG"; then
+        echo "Error: Could not create a private installer log at ${INSTALL_LOG}." >&2
+        exit 1
+    fi
+    {
+        printf '%s\n' "Post-Quantum IKEv2 VPN installer log"
+        printf 'Started: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        printf 'Host: %s\n' "$(hostname)"
+        printf 'Script: %s\n' "$0"
+        printf '%s\n\n' "Installer and child-process output follows."
+    } >> "$INSTALL_LOG" || {
+        echo "Error: Could not write the installer log: ${INSTALL_LOG}." >&2
+        exit 1
+    }
+    printf 'Installer log: %s\n' "$INSTALL_LOG"
+
+    WRAPPER_SIGNAL_STATUS=0
+    trap 'WRAPPER_SIGNAL_STATUS=130' INT
+    trap 'WRAPPER_SIGNAL_STATUS=143' TERM
+    trap 'WRAPPER_SIGNAL_STATUS=129' HUP
+    set +e
+    PQ_IKEV2_LOGGED=1 PQ_IKEV2_INSTALL_LOG="$INSTALL_LOG" \
+        "$BASH" "$0" "$@" 2>&1 | (trap '' INT TERM HUP; exec tee -a "$INSTALL_LOG")
+    PIPE_STATUS=("${PIPESTATUS[@]}")
+    set -e
+    INSTALL_STATUS=${PIPE_STATUS[0]}
+    TEE_STATUS=${PIPE_STATUS[1]}
+    if [[ $WRAPPER_SIGNAL_STATUS -ne 0 ]]; then
+        INSTALL_STATUS=$WRAPPER_SIGNAL_STATUS
+    fi
+    if [[ $TEE_STATUS -ne 0 ]]; then
+        echo "Error: The installer log could not be written completely." >&2
+        INSTALL_STATUS=1
+    fi
+
+    if [[ $INSTALL_STATUS -eq 0 ]]; then
+        if ! printf '[%s] INFO  Installer exited successfully.\n' \
+            "$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$INSTALL_LOG"; then
+            echo "Warning: Could not write the final success marker to ${INSTALL_LOG}." >&2
+        fi
+    else
+        printf '[%s] ERROR Installer exited with status %s.\n' \
+            "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$INSTALL_STATUS" >> "$INSTALL_LOG" || true
+        printf 'Installation failed. Diagnostic log: %s\n' "$INSTALL_LOG" >&2
+    fi
+    exit "$INSTALL_STATUS"
+fi
+
+CURRENT_INSTALL_STAGE="startup"
+installer_log_event() {
+    local LEVEL="$1" MESSAGE="$2"
+    printf '[%s] %-5s [stage=%s] %s\n' \
+        "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$LEVEL" \
+        "$CURRENT_INSTALL_STAGE" "$MESSAGE"
+}
+
+installer_error_trap() {
+    local STATUS="$1" COMMAND="${2%%[[:space:]]*}"
+    installer_log_event ERROR \
+        "Command '${COMMAND:-unknown}' failed with status ${STATUS}."
+}
+
+systemd_unit_directory() {
+    local UNIT_DIRECTORY CANDIDATE
+
+    UNIT_DIRECTORY=$(pkg-config --variable=systemdsystemunitdir systemd 2>/dev/null || true)
+    if [[ -n $UNIT_DIRECTORY && -d $UNIT_DIRECTORY ]]; then
+        printf '%s\n' "$UNIT_DIRECTORY"
+        return 0
+    fi
+
+    for CANDIDATE in /usr/lib/systemd/system /lib/systemd/system; do
+        if [[ -d $CANDIDATE ]]; then
+            printf '%s\n' "$CANDIDATE"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [[ -n $INSTALL_LOG ]]; then
+    set -E
+    trap 'installer_error_trap "$?" "$BASH_COMMAND"' ERR
+    installer_log_event INFO "Installer process started."
+fi
+
 # --- CONFIGURATION ---
 VPN_DOMAIN=""
 INITIAL_CLIENT="iphone-pq"
@@ -526,8 +629,35 @@ if [[ ! -t 0 ]]; then
     exit 1
 fi
 
+if ! command -v apt-get >/dev/null 2>&1; then
+    echo "Error: This installer requires apt-get on Debian or Ubuntu."
+    exit 1
+fi
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "Error: This installer requires a Debian/Ubuntu system with systemd."
+    exit 1
+fi
+
+PREREQUISITE_PACKAGES=()
 if ! command -v flock >/dev/null 2>&1; then
-    echo "Error: This installer requires flock from util-linux."
+    PREREQUISITE_PACKAGES+=(util-linux)
+fi
+if ! command -v sysctl >/dev/null 2>&1; then
+    PREREQUISITE_PACKAGES+=(procps)
+fi
+if [[ ${#PREREQUISITE_PACKAGES[@]} -gt 0 ]]; then
+    printf 'Installing missing prerequisite packages:'
+    printf ' %s' "${PREREQUISITE_PACKAGES[@]}"
+    echo
+    if ! apt-get update ||
+       ! DEBIAN_FRONTEND=noninteractive apt-get install -y \
+           "${PREREQUISITE_PACKAGES[@]}"; then
+        echo "Error: Could not install all required prerequisite packages." >&2
+        exit 1
+    fi
+fi
+if ! command -v flock >/dev/null 2>&1 || ! command -v sysctl >/dev/null 2>&1; then
+    echo "Error: Required installer tools are still unavailable after package setup." >&2
     exit 1
 fi
 exec 9>/run/lock/pq-ikev2-installer.lock
@@ -670,7 +800,7 @@ follow_strongswan_logs() {
 }
 
 upgrade_server() {
-    local CONFIRM SOURCE_ROOT SOURCE_DIR ARCHIVE CONFIG_BACKUP
+    local CONFIRM SOURCE_ROOT SOURCE_DIR ARCHIVE CONFIG_BACKUP SYSTEMD_UNIT_DIR
 
     read -r -p "Upgrade all system packages and StrongSwan? Services may restart. [y/N]: " CONFIRM
     case "$CONFIRM" in
@@ -691,8 +821,13 @@ upgrade_server() {
     echo "Updating package lists and upgrading installed packages..."
     if ! apt-get update ||
        ! apt-get -o Dpkg::Options::=--force-confold full-upgrade -y ||
-       ! apt-get install -y build-essential wget libgmp-dev libssl-dev pkg-config libsystemd-dev; then
+       ! apt-get install -y build-essential wget ca-certificates libgmp-dev \
+           libssl-dev pkg-config libsystemd-dev; then
         echo "Error: System package upgrade failed."
+        return 1
+    fi
+    if ! SYSTEMD_UNIT_DIR=$(systemd_unit_directory); then
+        echo "Error: Could not locate the systemd system unit directory."
         return 1
     fi
 
@@ -738,6 +873,7 @@ upgrade_server() {
         cd "$SOURCE_DIR" &&
         ./configure --prefix=/usr --sysconfdir=/etc \
             --enable-openssl --enable-ml --enable-systemd --enable-swanctl \
+            --with-systemdsystemunitdir="$SYSTEMD_UNIT_DIR" \
             --disable-stroke --disable-scepclient &&
         make -j"$(nproc)"
     ); then
@@ -1133,13 +1269,15 @@ txn_begin() {
 
 txn_set_stage() {
     printf '%s\n' "$1" > "${INSTALL_TXN_DIR}/stage"
+    CURRENT_INSTALL_STAGE="$1"
+    installer_log_event INFO "Installation stage started."
 }
 
 txn_rollback() {
     local FAILED=0 ID ENTRY PATH_TO_RESTORE KIND EXISTED KEY VALUE UNIT ACTIVE ARG
     local MODE OWNER GROUP
-    local INDEX
-    local -a FIREWALL_COMMAND FIREWALL_IDS MANIFEST_IDS
+    local INDEX FIREWALL_COUNT=0 FIREWALL_ARG_COUNT=0 MANIFEST_COUNT=0
+    local -a FIREWALL_COMMAND=() FIREWALL_IDS=() MANIFEST_IDS=()
 
     if [[ ! -d $INSTALL_TXN_DIR ]]; then
         return 0
@@ -1160,64 +1298,81 @@ txn_rollback() {
         return 1
     fi
 
-    while IFS= read -r ID; do
-        FIREWALL_IDS+=("$ID")
-    done < "${INSTALL_TXN_DIR}/firewall.manifest"
-    for ((INDEX=${#FIREWALL_IDS[@]}-1; INDEX >= 0; INDEX--)); do
-        ID="${FIREWALL_IDS[$INDEX]}"
-        ENTRY="${INSTALL_TXN_DIR}/firewall/${ID}"
-        FIREWALL_COMMAND=()
-        while IFS= read -r -d '' ARG; do
-            FIREWALL_COMMAND+=("$ARG")
-        done < "$ENTRY"
-        ((${#FIREWALL_COMMAND[@]} >= 2)) || continue
-        local -a CHECK_COMMAND=("${FIREWALL_COMMAND[@]}")
-        local ACTION_INDEX
-        for ACTION_INDEX in "${!CHECK_COMMAND[@]}"; do
-            if [[ ${CHECK_COMMAND[$ACTION_INDEX]} == -D ]]; then
-                CHECK_COMMAND[$ACTION_INDEX]=-C
-                break
+    if [[ -s ${INSTALL_TXN_DIR}/firewall.manifest ]]; then
+        while IFS= read -r ID || [[ -n ${ID:-} ]]; do
+            FIREWALL_IDS+=("$ID")
+            FIREWALL_COUNT=$((FIREWALL_COUNT + 1))
+        done < "${INSTALL_TXN_DIR}/firewall.manifest"
+        for ((INDEX=FIREWALL_COUNT-1; INDEX >= 0; INDEX--)); do
+            ID="${FIREWALL_IDS[$INDEX]}"
+            ENTRY="${INSTALL_TXN_DIR}/firewall/${ID}"
+            if [[ ! -s $ENTRY ]]; then
+                echo "Rollback warning: firewall recovery entry ${ID} is empty." >&2
+                FAILED=1
+                continue
+            fi
+            FIREWALL_COMMAND=()
+            FIREWALL_ARG_COUNT=0
+            while IFS= read -r -d '' ARG; do
+                FIREWALL_COMMAND+=("$ARG")
+                FIREWALL_ARG_COUNT=$((FIREWALL_ARG_COUNT + 1))
+            done < "$ENTRY"
+            if [[ $FIREWALL_ARG_COUNT -lt 2 ]]; then
+                echo "Rollback warning: firewall recovery entry ${ID} is malformed." >&2
+                FAILED=1
+                continue
+            fi
+            local -a CHECK_COMMAND=("${FIREWALL_COMMAND[@]}")
+            local ACTION_INDEX
+            for ACTION_INDEX in "${!CHECK_COMMAND[@]}"; do
+                if [[ ${CHECK_COMMAND[$ACTION_INDEX]} == -D ]]; then
+                    CHECK_COMMAND[$ACTION_INDEX]=-C
+                    break
+                fi
+            done
+            if "${CHECK_COMMAND[@]}" >/dev/null 2>&1 &&
+               ! "${FIREWALL_COMMAND[@]}"; then
+                echo "Rollback warning: could not remove a firewall rule added by this attempt." >&2
+                FAILED=1
             fi
         done
-        if "${CHECK_COMMAND[@]}" >/dev/null 2>&1 &&
-           ! "${FIREWALL_COMMAND[@]}"; then
-            echo "Rollback warning: could not remove a firewall rule added by this attempt." >&2
-            FAILED=1
-        fi
-    done
+    fi
 
-    while IFS= read -r ID; do
-        MANIFEST_IDS+=("$ID")
-    done < "${INSTALL_TXN_DIR}/manifest"
-    for ((INDEX=${#MANIFEST_IDS[@]}-1; INDEX >= 0; INDEX--)); do
-        ID="${MANIFEST_IDS[$INDEX]}"
-        ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
-        PATH_TO_RESTORE=$(<"${ENTRY}/path")
-        KIND=$(<"${ENTRY}/kind")
-        EXISTED=$(<"${ENTRY}/existed")
-        if [[ $KIND == file ]]; then
-            if [[ $EXISTED == 1 ]]; then
-                if ! { rm -f -- "$PATH_TO_RESTORE" &&
-                       cp -a -- "${ENTRY}/backup" "$PATH_TO_RESTORE"; }; then
-                    echo "Rollback warning: could not restore ${PATH_TO_RESTORE}." >&2
+    if [[ -s ${INSTALL_TXN_DIR}/manifest ]]; then
+        while IFS= read -r ID || [[ -n ${ID:-} ]]; do
+            MANIFEST_IDS+=("$ID")
+            MANIFEST_COUNT=$((MANIFEST_COUNT + 1))
+        done < "${INSTALL_TXN_DIR}/manifest"
+        for ((INDEX=MANIFEST_COUNT-1; INDEX >= 0; INDEX--)); do
+            ID="${MANIFEST_IDS[$INDEX]}"
+            ENTRY="${INSTALL_TXN_DIR}/entries/${ID}"
+            PATH_TO_RESTORE=$(<"${ENTRY}/path")
+            KIND=$(<"${ENTRY}/kind")
+            EXISTED=$(<"${ENTRY}/existed")
+            if [[ $KIND == file ]]; then
+                if [[ $EXISTED == 1 ]]; then
+                    if ! { rm -f -- "$PATH_TO_RESTORE" &&
+                           cp -a -- "${ENTRY}/backup" "$PATH_TO_RESTORE"; }; then
+                        echo "Rollback warning: could not restore ${PATH_TO_RESTORE}." >&2
+                        FAILED=1
+                    fi
+                elif ! rm -f -- "$PATH_TO_RESTORE"; then
+                    echo "Rollback warning: could not remove ${PATH_TO_RESTORE}." >&2
                     FAILED=1
                 fi
-            elif ! rm -f -- "$PATH_TO_RESTORE"; then
-                echo "Rollback warning: could not remove ${PATH_TO_RESTORE}." >&2
-                FAILED=1
+            elif [[ $EXISTED == 0 && -d $PATH_TO_RESTORE ]] &&
+                 ! rmdir -- "$PATH_TO_RESTORE" 2>/dev/null; then
+                :
+            elif [[ $EXISTED == 1 && -f ${ENTRY}/metadata && -d $PATH_TO_RESTORE ]]; then
+                read -r MODE OWNER GROUP < "${ENTRY}/metadata"
+                if ! chown "${OWNER}:${GROUP}" "$PATH_TO_RESTORE" ||
+                   ! chmod "$MODE" "$PATH_TO_RESTORE"; then
+                    echo "Rollback warning: could not restore directory metadata for ${PATH_TO_RESTORE}." >&2
+                    FAILED=1
+                fi
             fi
-        elif [[ $EXISTED == 0 && -d $PATH_TO_RESTORE ]] &&
-             ! rmdir -- "$PATH_TO_RESTORE" 2>/dev/null; then
-            :
-        elif [[ $EXISTED == 1 && -f ${ENTRY}/metadata && -d $PATH_TO_RESTORE ]]; then
-            read -r MODE OWNER GROUP < "${ENTRY}/metadata"
-            if ! chown "${OWNER}:${GROUP}" "$PATH_TO_RESTORE" ||
-               ! chmod "$MODE" "$PATH_TO_RESTORE"; then
-                echo "Rollback warning: could not restore directory metadata for ${PATH_TO_RESTORE}." >&2
-                FAILED=1
-            fi
-        fi
-    done
+        done
+    fi
 
     while IFS= read -r KEY VALUE; do
         [[ -n $KEY ]] || continue
@@ -1454,8 +1609,9 @@ txn_set_stage "installing-dependencies"
 echo "[1/6] Installing build dependencies..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y build-essential wget libgmp-dev libssl-dev pkg-config \
-    libsystemd-dev iptables-persistent iproute2 uuid-runtime python3
+apt-get install -y build-essential wget ca-certificates openssl libgmp-dev \
+    libssl-dev pkg-config libsystemd-dev iptables-persistent iproute2 \
+    uuid-runtime python3
 
 if [[ $DNS_CHOICE == "8" ]]; then
     if ! DNS_SERVERS=$(python3 - "$DNS_SERVERS" <<'PY'
@@ -1625,8 +1781,13 @@ tar -xjf "$ARCHIVE" -C "$BUILD_DIR"
 SOURCE_DIR="${BUILD_DIR}/strongswan-${STRONGSWAN_VER}"
 cd "$SOURCE_DIR"
 
+if ! SYSTEMD_UNIT_DIR=$(systemd_unit_directory); then
+    echo "Error: Could not locate the systemd system unit directory." >&2
+    exit 1
+fi
 ./configure --prefix=/usr --sysconfdir=/etc \
     --enable-openssl --enable-ml --enable-systemd --enable-swanctl \
+    --with-systemdsystemunitdir="$SYSTEMD_UNIT_DIR" \
     --disable-stroke --disable-scepclient
 
 make -j"$(nproc)"
@@ -2182,9 +2343,24 @@ echo
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y build-essential wget openssl libgmp-dev libssl-dev pkg-config libsystemd-dev iproute2
+apt-get install -y build-essential wget ca-certificates openssl libgmp-dev \
+    libssl-dev pkg-config libsystemd-dev iproute2
 if [[ $INSTALL_KILL_SWITCH -eq 1 ]]; then
     apt-get install -y nftables
+fi
+
+SYSTEMD_UNIT_DIR=$(pkg-config --variable=systemdsystemunitdir systemd 2>/dev/null || true)
+if [[ -z $SYSTEMD_UNIT_DIR || ! -d $SYSTEMD_UNIT_DIR ]]; then
+    for CANDIDATE in /usr/lib/systemd/system /lib/systemd/system; do
+        if [[ -d $CANDIDATE ]]; then
+            SYSTEMD_UNIT_DIR="$CANDIDATE"
+            break
+        fi
+    done
+fi
+if [[ -z $SYSTEMD_UNIT_DIR || ! -d $SYSTEMD_UNIT_DIR ]]; then
+    echo "Error: Could not locate the systemd system unit directory."
+    exit 1
 fi
 
 mkdir -p /usr/local/src
@@ -2236,6 +2412,7 @@ echo "Building ${SOURCE_ROOT} with ML-KEM and OpenSSL support..."
     cd "$SOURCE_DIR"
     ./configure --prefix=/usr --sysconfdir=/etc \
         --enable-openssl --enable-ml --enable-resolve --enable-systemd --enable-swanctl \
+        --with-systemdsystemunitdir="$SYSTEMD_UNIT_DIR" \
         --disable-stroke --disable-scepclient
     make -j"$(nproc)"
 )
@@ -2704,6 +2881,8 @@ trap - EXIT INT TERM
 
 echo "================================================================="
 echo "Setup Complete!"
+installer_log_event INFO "First-time installation completed successfully."
+echo "Installer log: ${INSTALL_LOG}"
 echo "Initial Apple profile: /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
 echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}.sswan"
 echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
