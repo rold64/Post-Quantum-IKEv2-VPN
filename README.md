@@ -24,115 +24,6 @@ automatically uses IPv4-only VPN profiles.
 - [Troubleshooting](#troubleshooting)
 - [Project files](#project-files)
 
-## Security model
-
-The server requires these proposals:
-
-```text
-IKE: aes256gcm16-prfsha384-ecp384-ke1_mlkem768
-ESP: aes256gcm16-ecp384-ke1_mlkem768
-```
-
-These are hybrid proposals: they combine ECP-384 with ML-KEM-768. Both sides
-must support the required exchange. The project intentionally does not add a
-classical-only fallback to make an incompatible client connect.
-
-Client authentication uses certificates issued by the server's private CA.
-Client revocation updates the certificate revocation list (CRL), removes the
-client's stored credentials and generated profiles, and terminates its active
-VPN session.
-
-**Treat generated profiles and password files as credentials.** The Apple
-`.mobileconfig` embeds the client identity and its password. The Android
-`.sswan` and Linux setup script contain the encrypted PKCS#12 identity; the
-matching password is provided separately in a `.p12.password` file. Transfer
-these files only over a trusted channel, store them securely, and do not commit
-them to a public repository.
-
-## Platform support
-
-| Component | Support |
-| --- | --- |
-| VPN server | Debian or Ubuntu with systemd and `apt-get` |
-| Apple clients | Generated `.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
-| Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
-| Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
-| Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
-| Other server/client distributions | Not currently supported or tested |
-
-The Linux setup script configures full-tunnel IPv4 and, when supported by the
-server, IPv6 selectors and uses VPN DNS settings. During setup, it offers
-optional automatic connection startup and an optional client-side nftables
-kill switch; both default to off. With automatic startup enabled, systemd
-connects after the network is online and retries failed initial connections.
-Automatic startup alone does not prevent traffic from using the ordinary
-network while disconnected. With the kill
-switch enabled, outbound traffic is blocked unless it is loopback, required
-network-control traffic, VPN transport to the server, or covered by an active
-outbound IPsec policy. Forwarded traffic is blocked unless covered by the
-active IPsec policy. The kill switch remains enabled while the tunnel is down,
-so choose automatic startup too if you want to avoid manually reconnecting
-after reboot.
-
-When enabled, the kill switch resolves and pins the VPN endpoint's first IPv4
-address during setup while retaining the configured domain for certificate
-identity verification. If the server's IP address changes, update the
-installed Linux client's endpoint and kill-switch rules if enabled; otherwise
-it will be unable to reconnect. These client-side options are available only
-on Debian/Ubuntu with systemd. The kill switch affects outbound traffic from
-the Linux client and does not protect it from a compromised VPN server.
-
-In IPv4-only fallback mode, all generated VPN profiles use IPv4 endpoints and
-selectors and receive only IPv4 DNS resolvers. IPv6 traffic is not carried by
-the VPN and may use a client's ordinary network unless the client blocks it.
-The Linux kill switch blocks non-VPN IPv6 traffic when enabled. Because the
-fallback profiles use the server's first resolved IPv4 address, update the
-saved profiles if the server's IPv4 address changes.
-
-## Requirements
-
-- A fresh Debian or Ubuntu server with systemd and root access.
-- `flock` from `util-linux` (included with standard Debian/Ubuntu server
-  installations); the installer uses it to prevent overlapping management
-  sessions.
-- An interactive terminal; the installer is not designed for unattended use.
-- Internet access from the server to install build dependencies and download
-  the StrongSwan source archive.
-- A fully qualified VPN domain name with an IPv4 DNS record pointing to the
-  server. The installer checks resolution and offers retry/wait options if DNS
-  has not propagated yet.
-- IPv6 connectivity is optional. The installer checks for an IPv6 route and
-  tests a TCP connection to Cloudflare's public resolver on port 443; if either
-  check fails, setup continues in IPv4-only mode. If the selected DNS servers
-  contain no IPv4 resolver, setup asks for an IPv4 DNS address.
-- Permission to open the VPN protocols in both the host firewall and any
-  provider/cloud firewall.
-
-Allow inbound:
-
-- UDP `500` (IKE)
-- UDP `4500` (IKE NAT traversal)
-- IP protocol `50` (ESP)
-
-The installer configures host firewall rules, forwarding, and IPv4
-masquerading. IPv6 forwarding and masquerading are configured only when the
-server passes the IPv6 connectivity check. Provider firewalls or security
-groups must also allow the traffic. Keep SSH access available while changing
-firewall or server settings.
-
-The default IPv4 VPN subnet is `172.22.16.0/20`. The server address
-`172.22.16.1` is assigned to loopback as a `/32`, is reachable by VPN clients,
-and is kept out of the client pool. Clients receive addresses from
-`172.22.16.2` through `172.22.31.254` (up to 4,093 IPv4 clients). The server
-address is restored at boot by the `pq-vpn-server-ip` systemd service. The
-default IPv6 client pool, when IPv6 connectivity is available, is
-`fd10:10:10::/64`.
-
-Check that these ranges do not overlap with networks already used by the server
-or expected client networks. If you customize the IPv4 network, keep
-`VPN_SERVER_IP`, `VPN_SUBNET`, and `VPN_CLIENT_POOL` near the top of the
-installer consistent; also change `VPN_IPV6_SUBNET` if needed.
-
 ## Prepare the server
 
 1. Assign a fully qualified domain name to the server and create its IPv4 DNS
@@ -210,6 +101,115 @@ and reconcile those items before retrying.
 The server build version is set by `STRONGSWAN_VER` near the top of
 `post-quantum-ikev2-vpn.sh`. The separate **Upgrade Server** action downloads the
 latest stable StrongSwan source archive and upgrades system packages.
+
+## Requirements
+
+- A fresh Debian or Ubuntu server with systemd and root access.
+- `flock` from `util-linux` (included with standard Debian/Ubuntu server
+  installations); the installer uses it to prevent overlapping management
+  sessions.
+- An interactive terminal; the installer is not designed for unattended use.
+- Internet access from the server to install build dependencies and download
+  the StrongSwan source archive.
+- A fully qualified VPN domain name with an IPv4 DNS record pointing to the
+  server. The installer checks resolution and offers retry/wait options if DNS
+  has not propagated yet.
+- IPv6 connectivity is optional. The installer checks for an IPv6 route and
+  tests a TCP connection to Cloudflare's public resolver on port 443; if either
+  check fails, setup continues in IPv4-only mode. If the selected DNS servers
+  contain no IPv4 resolver, setup asks for an IPv4 DNS address.
+- Permission to open the VPN protocols in both the host firewall and any
+  provider/cloud firewall.
+
+Allow inbound:
+
+- UDP `500` (IKE)
+- UDP `4500` (IKE NAT traversal)
+- IP protocol `50` (ESP)
+
+The installer configures host firewall rules, forwarding, and IPv4
+masquerading. IPv6 forwarding and masquerading are configured only when the
+server passes the IPv6 connectivity check. Provider firewalls or security
+groups must also allow the traffic. Keep SSH access available while changing
+firewall or server settings.
+
+The default IPv4 VPN subnet is `172.22.16.0/20`. The server address
+`172.22.16.1` is assigned to loopback as a `/32`, is reachable by VPN clients,
+and is kept out of the client pool. Clients receive addresses from
+`172.22.16.2` through `172.22.31.254` (up to 4,093 IPv4 clients). The server
+address is restored at boot by the `pq-vpn-server-ip` systemd service. The
+default IPv6 client pool, when IPv6 connectivity is available, is
+`fd10:10:10::/64`.
+
+Check that these ranges do not overlap with networks already used by the server
+or expected client networks. If you customize the IPv4 network, keep
+`VPN_SERVER_IP`, `VPN_SUBNET`, and `VPN_CLIENT_POOL` near the top of the
+installer consistent; also change `VPN_IPV6_SUBNET` if needed.
+
+## Security model
+
+The server requires these proposals:
+
+```text
+IKE: aes256gcm16-prfsha384-ecp384-ke1_mlkem768
+ESP: aes256gcm16-ecp384-ke1_mlkem768
+```
+
+These are hybrid proposals: they combine ECP-384 with ML-KEM-768. Both sides
+must support the required exchange. The project intentionally does not add a
+classical-only fallback to make an incompatible client connect.
+
+Client authentication uses certificates issued by the server's private CA.
+Client revocation updates the certificate revocation list (CRL), removes the
+client's stored credentials and generated profiles, and terminates its active
+VPN session.
+
+**Treat generated profiles and password files as credentials.** The Apple
+`.mobileconfig` embeds the client identity and its password. The Android
+`.sswan` and Linux setup script contain the encrypted PKCS#12 identity; the
+matching password is provided separately in a `.p12.password` file. Transfer
+these files only over a trusted channel, store them securely, and do not commit
+them to a public repository.
+
+## Platform support
+
+| Component | Support |
+| --- | --- |
+| VPN server | Debian or Ubuntu with systemd and `apt-get` |
+| Apple clients | Generated `.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
+| Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
+| Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
+| Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
+| Other server/client distributions | Not currently supported or tested |
+
+The Linux setup script configures full-tunnel IPv4 and, when supported by the
+server, IPv6 selectors and uses VPN DNS settings. During setup, it offers
+optional automatic connection startup and an optional client-side nftables
+kill switch; both default to off. With automatic startup enabled, systemd
+connects after the network is online and retries failed initial connections.
+Automatic startup alone does not prevent traffic from using the ordinary
+network while disconnected. With the kill
+switch enabled, outbound traffic is blocked unless it is loopback, required
+network-control traffic, VPN transport to the server, or covered by an active
+outbound IPsec policy. Forwarded traffic is blocked unless covered by the
+active IPsec policy. The kill switch remains enabled while the tunnel is down,
+so choose automatic startup too if you want to avoid manually reconnecting
+after reboot.
+
+When enabled, the kill switch resolves and pins the VPN endpoint's first IPv4
+address during setup while retaining the configured domain for certificate
+identity verification. If the server's IP address changes, update the
+installed Linux client's endpoint and kill-switch rules if enabled; otherwise
+it will be unable to reconnect. These client-side options are available only
+on Debian/Ubuntu with systemd. The kill switch affects outbound traffic from
+the Linux client and does not protect it from a compromised VPN server.
+
+In IPv4-only fallback mode, all generated VPN profiles use IPv4 endpoints and
+selectors and receive only IPv4 DNS resolvers. IPv6 traffic is not carried by
+the VPN and may use a client's ordinary network unless the client blocks it.
+The Linux kill switch blocks non-VPN IPv6 traffic when enabled. Because the
+fallback profiles use the server's first resolved IPv4 address, update the
+saved profiles if the server's IPv4 address changes.
 
 ## Use the management menus
 
