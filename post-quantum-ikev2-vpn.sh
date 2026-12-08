@@ -2027,11 +2027,81 @@ validate_client_name() {
     fi
 }
 
+export_client_pkcs12() {
+    local CLIENT_NAME="$1"
+    local OUTPUT_PATH="$2"
+    local PASSWORD="$3"
+    local OPENSSL_MAJOR
+    local PASS_FILE=""
+    local -a PASSOUT_ARGS LEGACY_ARGS=()
+
+    OPENSSL_MAJOR=$(openssl version | sed -E 's/^OpenSSL ([0-9]+).*/\1/')
+    if [[ $OPENSSL_MAJOR =~ ^[0-9]+$ ]] && (( OPENSSL_MAJOR >= 3 )); then
+        LEGACY_ARGS=(-legacy)
+    fi
+
+    if [[ -n $PASSWORD ]]; then
+        PASS_FILE=$(mktemp "${SWAN_DIR}/private/p12-pass.XXXXXX")
+        if ! chmod 600 "$PASS_FILE" || ! printf '%s\n' "$PASSWORD" > "$PASS_FILE"; then
+            rm -f -- "$PASS_FILE"
+            echo "Error: Could not prepare the temporary PKCS#12 password file." >&2
+            return 1
+        fi
+        PASSOUT_ARGS=(-passout "file:${PASS_FILE}")
+    else
+        PASSOUT_ARGS=(-passout "pass:")
+    fi
+
+    if ! openssl pkcs12 -export \
+        -inkey "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem" \
+        -in "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem" \
+        -certfile "${CA_CERT}" \
+        -name "${CLIENT_NAME}" \
+        -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
+        "${LEGACY_ARGS[@]}" \
+        -out "$OUTPUT_PATH" "${PASSOUT_ARGS[@]}"; then
+        if [[ -n $PASS_FILE ]]; then
+            rm -f -- "$PASS_FILE"
+        fi
+        return 1
+    fi
+
+    if [[ -n $PASS_FILE ]] && ! rm -f -- "$PASS_FILE"; then
+        echo "Error: Could not remove temporary PKCS#12 password file." >&2
+        return 1
+    fi
+}
+
+ensure_client_pkcs12() {
+    local CLIENT_NAME="$1"
+    local P12_PATH="${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
+    local TEMP_P12
+
+    if [[ -f $P12_PATH ]] &&
+       openssl pkcs12 -in "$P12_PATH" -noout -passin pass: >/dev/null 2>&1; then
+        return 0
+    fi
+
+    TEMP_P12=$(mktemp "${P12_PATH}.XXXXXX")
+    if ! export_client_pkcs12 "$CLIENT_NAME" "$TEMP_P12" ""; then
+        rm -f -- "$TEMP_P12"
+        echo "Error: Could not create the empty-password PKCS#12 for '${CLIENT_NAME}'." >&2
+        return 1
+    fi
+    chmod 600 "$TEMP_P12"
+    if ! mv -f -- "$TEMP_P12" "$P12_PATH"; then
+        rm -f -- "$TEMP_P12"
+        echo "Error: Could not install the empty-password PKCS#12 for '${CLIENT_NAME}'." >&2
+        return 1
+    fi
+    return 0
+}
+
 generate_mobileconfig() {
     local CLIENT_NAME="$1"
     local PLATFORM="${2:-ios}"
     local PROFILE_PATH PROFILE_DISPLAY_NAME VPN_DISPLAY_NAME VPN_USER_DEFINED_NAME
-    local CA_B64 P12_B64 P12_PASSWORD="" PKCS12_PASSWORD_CONFIG=""
+    local CA_B64 P12_B64 P12_PASSWORD PKCS12_PASSWORD_CONFIG P12_TEMP_FILE
     local UUID_TOP UUID_VPN UUID_CA UUID_P12 IPV6_PROFILE_CONFIG=""
 
     case "${PLATFORM}" in
@@ -2040,12 +2110,6 @@ generate_mobileconfig() {
             PROFILE_DISPLAY_NAME="Post-Quantum IKEv2 (${CLIENT_NAME})"
             VPN_DISPLAY_NAME="PQ IKEv2 VPN"
             VPN_USER_DEFINED_NAME="PQ IKEv2 (${VPN_DOMAIN})"
-            P12_PASSWORD=$(cat "${OUT_DIR}/${CLIENT_NAME}.p12.password")
-            PKCS12_PASSWORD_CONFIG=$(cat <<EOF
-            <key>Password</key>
-            <string>${P12_PASSWORD}</string>
-EOF
-            )
             ;;
         macos)
             PROFILE_PATH="${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
@@ -2062,8 +2126,31 @@ EOF
     if ! resolve_vpn_profile_endpoint; then
         return 1
     fi
+    P12_PASSWORD=$(python3 -c 'import secrets; alphabet="ABCDEFGHJKLMNPQRZabcdefghijkmnopqrstuvwxyz23456789"; print("".join(secrets.choice(alphabet) for _ in range(18)))')
+    P12_TEMP_FILE=$(mktemp "${SWAN_DIR}/private/${CLIENT_NAME}.p12.XXXXXX")
+    if ! export_client_pkcs12 "$CLIENT_NAME" "$P12_TEMP_FILE" "$P12_PASSWORD"; then
+        if ! rm -f -- "$P12_TEMP_FILE"; then
+            unset P12_PASSWORD
+            echo "Error: Could not remove the temporary PKCS#12 identity." >&2
+            return 1
+        fi
+        unset P12_PASSWORD
+        return 1
+    fi
+    if ! P12_B64=$(base64 -w 0 "$P12_TEMP_FILE"); then
+        rm -f -- "$P12_TEMP_FILE"
+        unset P12_PASSWORD
+        echo "Error: Could not encode the PKCS#12 identity for '${CLIENT_NAME}'." >&2
+        return 1
+    fi
+    rm -f -- "$P12_TEMP_FILE"
+    PKCS12_PASSWORD_CONFIG=$(cat <<EOF
+            <key>Password</key>
+            <string>${P12_PASSWORD}</string>
+EOF
+    )
+    unset P12_PASSWORD
     CA_B64=$(base64 -w 0 "${CA_CERT}")
-    P12_B64=$(base64 -w 0 "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12")
     UUID_TOP=$(uuidgen)
     UUID_VPN=$(uuidgen)
     UUID_CA=$(uuidgen)
@@ -2319,7 +2406,7 @@ if [[ -e $CONF_FILE || -e "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem" ]]; then
 fi
 
 if [[ ! -t 0 ]]; then
-    echo "Error: Run this script from an interactive terminal to enter the PKCS#12 password."
+    echo "Error: Run this script from an interactive terminal to choose optional setup settings."
     exit 1
 fi
 
@@ -2350,9 +2437,6 @@ if [[ $INSTALL_KILL_SWITCH -eq 1 ]]; then
     fi
     VPN_REMOTE_ADDR="$VPN_ENDPOINT_IP"
 fi
-
-read -r -s -p "Enter the PKCS#12 password from ${CLIENT_NAME}.p12.password: " P12_PASSWORD
-echo
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -2386,27 +2470,25 @@ cleanup() {
 trap cleanup EXIT
 
 P12_FILE="${BUILD_DIR}/${CLIENT_NAME}.p12"
-P12_PASS_FILE="${BUILD_DIR}/p12.pass"
 CA_FILE="${SWAN_DIR}/x509ca/pq-vpn-ca.pem"
 CLIENT_CERT="${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem"
 CLIENT_KEY="${SWAN_DIR}/private/${CLIENT_NAME}-key.pem"
 
 printf '%s' "$P12_B64" | base64 -d > "$P12_FILE"
-printf '%s\n' "$P12_PASSWORD" > "$P12_PASS_FILE"
 printf '%s' "$CA_B64" | base64 -d > "${BUILD_DIR}/ca.pem"
 if ! openssl pkcs12 -in "$P12_FILE" -clcerts -nokeys \
-    -passin "file:${P12_PASS_FILE}" -out "${BUILD_DIR}/${CLIENT_NAME}-cert.pem"; then
-    echo "Error: Could not read the PKCS#12 file; check its password."
+    -passin pass: -out "${BUILD_DIR}/${CLIENT_NAME}-cert.pem"; then
+    echo "Error: Could not read the empty-password PKCS#12 file."
     exit 1
 fi
 if ! openssl pkcs12 -in "$P12_FILE" -nocerts -nodes \
-    -passin "file:${P12_PASS_FILE}" -out "${BUILD_DIR}/${CLIENT_NAME}-key.pem"; then
+    -passin pass: -out "${BUILD_DIR}/${CLIENT_NAME}-key.pem"; then
     echo "Error: Could not extract the client private key."
     exit 1
 fi
 chmod 600 "${BUILD_DIR}/${CLIENT_NAME}-key.pem"
 chmod 644 "${BUILD_DIR}/${CLIENT_NAME}-cert.pem"
-unset P12_B64 CA_B64 P12_PASSWORD
+unset P12_B64 CA_B64
 
 echo "Downloading the latest stable StrongSwan release with ML-KEM support..."
 ARCHIVE="${BUILD_DIR}/strongswan.tar.bz2"
@@ -2452,7 +2534,7 @@ chmod 700 "${SWAN_DIR}/private"
 install -m 644 "${BUILD_DIR}/ca.pem" "$CA_FILE"
 install -m 644 "${BUILD_DIR}/${CLIENT_NAME}-cert.pem" "$CLIENT_CERT"
 install -m 600 "${BUILD_DIR}/${CLIENT_NAME}-key.pem" "$CLIENT_KEY"
-rm -f "$P12_FILE" "$P12_PASS_FILE"
+rm -f "$P12_FILE"
 
 VIPS="0.0.0.0"
 REMOTE_TS="0.0.0.0/0"
@@ -2665,20 +2747,37 @@ show_client_profiles() {
     local CLIENT_NAME="$1"
     local PROFILE
     local SERVER_IP
+    local REPACKAGE_LEGACY_PROFILES=0
+    local P12_PATH="${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
+    local LEGACY_PASSWORD_FILE="${OUT_DIR}/${CLIENT_NAME}.p12.password"
     local PROFILE_FILES=(
         "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
-        "${OUT_DIR}/${CLIENT_NAME}.p12.password"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
     )
 
     validate_client_name "${CLIENT_NAME}"
     if [[ ! -f "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem" ||
-          ! -f "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" ||
-          ! -f "${OUT_DIR}/${CLIENT_NAME}.p12.password" ]]; then
+          ! -f "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem" ]]; then
         echo "Error: Required credentials for client '${CLIENT_NAME}' are missing."
         return 1
+    fi
+    if [[ -f $LEGACY_PASSWORD_FILE ]]; then
+        REPACKAGE_LEGACY_PROFILES=1
+    fi
+    if [[ ! -f $P12_PATH ]] ||
+       ! openssl pkcs12 -in "$P12_PATH" -noout -passin pass: >/dev/null 2>&1; then
+        REPACKAGE_LEGACY_PROFILES=1
+    fi
+    if ! ensure_client_pkcs12 "$CLIENT_NAME"; then
+        return 1
+    fi
+    if (( REPACKAGE_LEGACY_PROFILES )); then
+        if ! rm -f -- "${PROFILE_FILES[@]}" "$LEGACY_PASSWORD_FILE"; then
+            echo "Error: Could not remove legacy client profile files." >&2
+            return 1
+        fi
     fi
 
     if [[ ! -f "${PROFILE_FILES[0]}" ]]; then
@@ -2690,7 +2789,7 @@ show_client_profiles() {
     if [[ ! -f "${PROFILE_FILES[2]}" ]]; then
         generate_android_profile "${CLIENT_NAME}"
     fi
-    if [[ ! -f "${PROFILE_FILES[4]}" ]]; then
+    if [[ ! -f "${PROFILE_FILES[3]}" ]]; then
         generate_linux_setup_script "${CLIENT_NAME}"
     fi
 
@@ -2754,18 +2853,7 @@ add_client() {
         --san "${CLIENT_NAME}@${VPN_DOMAIN}" --flag clientAuth \
         --outform pem > "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem"
 
-    local P12_PASSWORD
-    P12_PASSWORD=$(openssl rand -hex 16)
-    printf '%s\n' "${P12_PASSWORD}" > "${OUT_DIR}/${CLIENT_NAME}.p12.password"
-    chmod 600 "${OUT_DIR}/${CLIENT_NAME}.p12.password"
-    unset P12_PASSWORD
-
-    openssl pkcs12 -export -inkey "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem" \
-        -in "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem" \
-        -certfile "${CA_CERT}" \
-        -out "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" \
-        -passout "file:${OUT_DIR}/${CLIENT_NAME}.p12.password"
-    chmod 600 "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
+    ensure_client_pkcs12 "$CLIENT_NAME"
 
     generate_mobileconfig "${CLIENT_NAME}"
     generate_mobileconfig "${CLIENT_NAME}" macos
@@ -2773,11 +2861,10 @@ add_client() {
     generate_linux_setup_script "${CLIENT_NAME}"
     echo "iOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
     echo "macOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
-    echo "The macOS profile omits the PKCS#12 password; enter the password from ${OUT_DIR}/${CLIENT_NAME}.p12.password when prompted."
+    echo "Both Apple profiles include the matching PKCS#12 password."
     echo "Android profile saved to: ${OUT_DIR}/${CLIENT_NAME}.sswan"
     echo "Linux setup script saved to: ${OUT_DIR}/${CLIENT_NAME}-linux.sh"
-    echo "Android PKCS#12 password file: ${OUT_DIR}/${CLIENT_NAME}.p12.password"
-    echo "Linux setup script will prompt for the same PKCS#12 password."
+    echo "Android and Linux packages use a PKCS#12 identity with an empty password."
     trap - EXIT
     CLIENT_CREATE_NAME=""
 }
@@ -2914,6 +3001,5 @@ echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
 echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
 echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}.sswan"
 echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
-echo "Android PKCS#12 password: /root/vpn-profiles/${INITIAL_CLIENT}.p12.password"
 echo "Manage clients anytime with: pq-vpn-client {add|revoke|list|profiles}"
 echo "================================================================="

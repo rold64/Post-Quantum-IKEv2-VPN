@@ -186,16 +186,16 @@ Client revocation updates the certificate revocation list (CRL), removes the
 client's stored credentials and generated profiles, and terminates its active
 VPN session.
 
-**Treat generated profiles and password files as credentials.** The iOS
-`.mobileconfig` embeds the client identity and its password. The separate
-macOS `.mobileconfig` embeds the same encrypted identity but omits its password,
-to avoid storing the password in the profile. If macOS prompts for the
-PKCS#12 password during installation, use the matching `.p12.password` file.
-New client passwords are 32-character random hexadecimal strings (128 bits of
-entropy), which remain strong while being easier to enter manually.
-The Android `.sswan` and Linux setup script also contain the encrypted identity.
-Transfer profiles and password files only over a trusted channel, store them
-securely, and do not commit them to a public repository.
+**Treat every generated profile as a client credential.** Both Apple
+`.mobileconfig` files contain a P-384 PKCS#12 identity protected with a
+random password that is embedded in the profile. Android `.sswan` and Linux
+setup packages contain an empty-password PKCS#12 identity, matching the
+packaging approach used by `hwdsl2/setup-ipsec-vpn`; Android may ask for a
+password, in which case leave it blank. No separate password file is created.
+The empty-password packages and password-bearing Apple profiles expose the
+client private key to anyone who obtains them. Transfer them only over a
+trusted channel, store them securely, and do not commit them to a public
+repository. Revoke a client certificate if its package is lost or exposed.
 
 ## Platform support
 
@@ -203,7 +203,7 @@ securely, and do not commit them to a public repository.
 | --- | --- |
 | VPN server | Debian or Ubuntu with systemd and `apt-get` |
 | iOS/iPadOS clients | Generated `<client>.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
-| macOS clients | Separate `<client>-macos.mobileconfig`; the PKCS#12 password is omitted, and the matching password file is available if macOS prompts during installation |
+| macOS clients | Separate `<client>-macos.mobileconfig` containing the encrypted identity and its matching password |
 | Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
 | Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
 | Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
@@ -274,10 +274,9 @@ The main profile files are:
 | Client | File | Import/use |
 | --- | --- | --- |
 | iOS/iPadOS | `<client>.mobileconfig` | Open/import the profile on the device and follow the OS prompts. Connect On Demand is enabled with a catch-all Connect rule. |
-| macOS | `<client>-macos.mobileconfig` | Open/import the separate macOS profile and enter the PKCS#12 password from `<client>.p12.password` when prompted. |
-| Android | `<client>.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. Use the password in `<client>.p12.password` when prompted. |
-| Linux | `<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The script prompts for the PKCS#12 password. |
-| PKCS#12 credential password | `<client>.p12.password` | Keep this file private; macOS may prompt for it during profile installation, and it is also required for Android and Linux. |
+| macOS | `<client>-macos.mobileconfig` | Open/import the separate macOS profile and follow the OS prompts. The profile includes the matching PKCS#12 password. |
+| Android | `<client>.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. If prompted for a PKCS#12 password, leave it blank. |
+| Linux | `<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The setup script extracts the empty-password identity without prompting for a password. |
 
 The setup script generated for Linux builds the latest stable StrongSwan source
 with ML-KEM and the `resolve` plugin, installs the client certificate, and
@@ -298,8 +297,8 @@ commands for disabling either option.
 
 In **Manage Clients**, choose **Get client profiles** and enter the client
 name. The manager prepares any missing profile types and prints one `scp`
-command containing the iOS, macOS, Android, Linux, and password files. It uses
-the first IPv4 address returned when resolving the configured VPN domain. With
+command containing the iOS, macOS, Android, and Linux files. It uses the first
+IPv4 address returned when resolving the configured VPN domain. With
 split-horizon DNS or multiple A records, verify that this is the address
 reachable by your local computer. Run the printed command from your local
 computer, not from the VPN server.
@@ -341,7 +340,7 @@ sudo pq-vpn-client profiles phone
 
 | Action | Result |
 | --- | --- |
-| Add client | Creates a certificate, encrypted PKCS#12 identity, password file, and iOS/macOS/Android/Linux profiles. |
+| Add client | Creates a certificate, an empty-password PKCS#12 identity for Android/Linux, and password-protected Apple profiles with their passwords embedded. |
 | Revoke client | Updates the CRL, removes the stored client key and generated profile files, reloads credentials, and terminates the active session. |
 | List clients | Lists provisioned clients and active StrongSwan security associations. |
 | Get client profiles | Generates any missing profile types and prints an `scp` command for the client's files. |
