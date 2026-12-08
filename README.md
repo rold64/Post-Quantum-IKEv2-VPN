@@ -101,6 +101,11 @@ destination. This is intentionally best-effort cleanup, not a full system
 restore: `apt` packages and runtime kernel forwarding settings are not reset,
 and empty directories may be left behind.
 
+Before committing a first-time installation, the installer must save its
+firewall rules with `netfilter-persistent`. If saving fails, setup aborts and
+rolls back the attempt. Cleanup also saves the restored firewall state; if
+cleanup or that save fails, the recovery record remains for the next run.
+
 After a forced interruption or incomplete cleanup, run the installer again
 and confirm the cleanup prompt. Cleanup exits when done; rerun setup to start
 fresh. If cleanup reports an error, leave the recovery directory in place and

@@ -1268,6 +1268,11 @@ txn_cleanup_failed_install() {
                 FAILED=1
             fi
         done
+
+        if ! netfilter-persistent save; then
+            echo "Cleanup warning: could not persist the restored firewall state." >&2
+            FAILED=1
+        fi
     fi
 
     FILES_TO_REMOVE=(
@@ -3178,15 +3183,19 @@ chmod +x /usr/local/bin/pq-vpn-client
 # Generate the initial client using the newly installed helper
 /usr/local/bin/pq-vpn-client add "${INITIAL_CLIENT}"
 
+txn_set_stage "persisting-firewall"
+if ! netfilter-persistent save; then
+    echo "Error: Could not save firewall rules; the installation will be rolled back." >&2
+    echo "Inspect firewall persistence before retrying setup." >&2
+    installer_log_event ERROR "Firewall rules could not be persisted; installation aborted."
+    exit 1
+fi
+
 txn_set_stage "committing"
 printf 'committed\n' > "${INSTALL_TXN_DIR}/status"
 INSTALL_TXN_ACTIVE=0
 if ! txn_remove_directory; then
     echo "Warning: Setup completed, but the committed recovery data could not be removed." >&2
-fi
-if ! netfilter-persistent save; then
-    echo "Warning: Setup completed, but the firewall rules could not be saved for reboot." >&2
-    installer_log_event WARN "Firewall rules were not persisted."
 fi
 cleanup_install_build
 trap - EXIT INT TERM
