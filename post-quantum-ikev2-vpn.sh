@@ -1285,6 +1285,7 @@ txn_cleanup_failed_install() {
         "/root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
         "/root/vpn-profiles/${INITIAL_CLIENT}.sswan"
         "/root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
+        "/root/vpn-profiles/${INITIAL_CLIENT}-windows.ps1"
     )
     for ENTRY in "${FILES_TO_REMOVE[@]}"; do
         if { [[ -e $ENTRY ]] || [[ -L $ENTRY ]]; } &&
@@ -1481,6 +1482,7 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.sswan ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh ||
+      -e /root/vpn-profiles/${INITIAL_CLIENT}-windows.ps1 ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.p12.password ]]; then
     echo "Error: A partial VPN installation was detected."
     echo "Refusing to rerun setup because it could overwrite existing VPN credentials."
@@ -2782,6 +2784,101 @@ PY
     chmod 600 "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-linux.sh"
 }
 
+generate_windows_setup_script() {
+    local CLIENT_NAME="$1"
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
+
+    if ! ensure_client_profile_dir "$CLIENT_NAME"; then
+        return 1
+    fi
+    if ! resolve_vpn_profile_endpoint; then
+        return 1
+    fi
+    python3 - "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-windows.ps1" "${CLIENT_NAME}" "${VPN_DOMAIN}" \
+        "${VPN_REMOTE_ADDR}" "${IPV6_ENABLED}" "${CA_CERT}" \
+        "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" <<'PY'
+import base64
+import sys
+from pathlib import Path
+
+output_path, client_name, vpn_domain, vpn_remote_addr, ipv6_enabled, ca_path, p12_path = sys.argv[1:]
+template = r'''#Requires -Version 5.1
+#Requires -RunAsAdministrator
+
+$ErrorActionPreference = "Stop"
+$VpnName = "PQ IKEv2 (__VPN_DOMAIN__)"
+$ClientName = "__CLIENT_NAME__"
+$ServerAddress = "__VPN_REMOTE_ADDR__"
+$P12Base64 = "__P12_B64__"
+$CaBase64 = "__CA_B64__"
+
+if (-not (Test-Path "Cert:\CurrentUser\My")) {
+    throw "The Windows certificate store is unavailable."
+}
+
+$tempP12 = Join-Path $env:TEMP ("pq-vpn-" + [guid]::NewGuid().ToString("N") + ".p12")
+
+try {
+    [IO.File]::WriteAllBytes($tempP12, [Convert]::FromBase64String($P12Base64))
+
+    $emptyPassword = ConvertTo-SecureString "" -AsPlainText -Force
+    $clientCertificate = Import-PfxCertificate `
+        -FilePath $tempP12 `
+        -CertStoreLocation "Cert:\CurrentUser\My" `
+        -Password $emptyPassword
+
+    $caCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        [Convert]::FromBase64String($CaBase64)
+    )
+    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+        [System.Security.Cryptography.X509Certificates.StoreName]::Root,
+        [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    )
+    $rootStore.Open(
+        [System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite
+    )
+    $existingCa = $rootStore.Certificates.Find(
+        [System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+        $caCertificate.Thumbprint,
+        $false
+    )
+    if ($existingCa.Count -eq 0) {
+        $rootStore.Add($caCertificate)
+    }
+    $rootStore.Close()
+
+    $existing = Get-VpnConnection -Name $VpnName -AllUserConnection -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        throw "A VPN connection named '$VpnName' already exists. Remove it before rerunning this script."
+    }
+
+    Add-VpnConnection `
+        -Name $VpnName `
+        -ServerAddress $ServerAddress `
+        -TunnelType Ikev2 `
+        -AuthenticationMethod MachineCertificate `
+        -EncryptionLevel Required `
+        -RememberCredential `
+        -AllUserConnection
+
+    Write-Host "Windows VPN profile '$VpnName' was configured."
+    Write-Host "Client identity: $ClientName"
+    Write-Host "Connect from: Settings -> Network & Internet -> VPN"
+}
+finally {
+    Remove-Item -LiteralPath $tempP12 -Force -ErrorAction SilentlyContinue
+}
+'''
+template = template.replace("__VPN_DOMAIN__", vpn_domain)
+template = template.replace("__CLIENT_NAME__", client_name)
+template = template.replace("__VPN_REMOTE_ADDR__", vpn_remote_addr)
+template = template.replace("__CA_B64__", base64.b64encode(Path(ca_path).read_bytes()).decode("ascii"))
+template = template.replace("__P12_B64__", base64.b64encode(Path(p12_path).read_bytes()).decode("ascii"))
+Path(output_path).write_text(template, encoding="utf-8")
+PY
+    chmod 600 "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-windows.ps1"
+}
+
 show_client_profiles() {
     local CLIENT_NAME="$1"
     local PROFILE
@@ -2795,6 +2892,7 @@ show_client_profiles() {
         "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
+        "${OUT_DIR}/${CLIENT_NAME}-windows.ps1"
         "${OUT_DIR}/${CLIENT_NAME}.p12.password"
     )
     local PROFILE_FILES=(
@@ -2802,6 +2900,7 @@ show_client_profiles() {
         "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-mac.mobileconfig"
         "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-android.sswan"
         "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-linux.sh"
+        "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-windows.ps1"
     )
 
     validate_client_name "${CLIENT_NAME}"
@@ -2845,6 +2944,9 @@ show_client_profiles() {
     if [[ ! -f "${PROFILE_FILES[3]}" ]]; then
         generate_linux_setup_script "${CLIENT_NAME}"
     fi
+    if [[ ! -f "${PROFILE_FILES[4]}" ]]; then
+        generate_windows_setup_script "${CLIENT_NAME}"
+    fi
 
     for PROFILE in "${PROFILE_FILES[@]}"; do
         if [[ ! -f "$PROFILE" ]]; then
@@ -2885,6 +2987,7 @@ add_client() {
         "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
+        "${OUT_DIR}/${CLIENT_NAME}-windows.ps1"
     )
 
     validate_client_name "${CLIENT_NAME}"
@@ -2913,12 +3016,14 @@ add_client() {
     generate_mobileconfig "${CLIENT_NAME}" macos
     generate_android_profile "${CLIENT_NAME}"
     generate_linux_setup_script "${CLIENT_NAME}"
+    generate_windows_setup_script "${CLIENT_NAME}"
     echo "Client profiles saved under: ${OUT_DIR}/${CLIENT_NAME}/"
     echo "iOS profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-ios.mobileconfig"
     echo "macOS profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-mac.mobileconfig"
     echo "Both Apple profiles include the matching PKCS#12 password."
     echo "Android profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-android.sswan"
     echo "Linux setup script: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-linux.sh"
+    echo "Windows setup script: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-windows.ps1"
     echo "Android and Linux packages use a PKCS#12 identity with an empty password."
     trap - EXIT
     CLIENT_CREATE_NAME=""
@@ -2954,6 +3059,7 @@ revoke_client() {
           "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig" \
           "${OUT_DIR}/${CLIENT_NAME}.sswan" \
           "${OUT_DIR}/${CLIENT_NAME}-linux.sh" \
+          "${OUT_DIR}/${CLIENT_NAME}-windows.ps1" \
           "${OUT_DIR}/${CLIENT_NAME}.p12.password"
     if ! rm -rf -- "$CLIENT_PROFILE_DIR"; then
         echo "Error: Could not remove generated profiles for '${CLIENT_NAME}'." >&2
@@ -3001,7 +3107,8 @@ cleanup_failed_client_creation() {
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.mobileconfig" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}-macos.mobileconfig" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.sswan" \
-            "${OUT_DIR}/${CLIENT_CREATE_NAME}-linux.sh"; then
+            "${OUT_DIR}/${CLIENT_CREATE_NAME}-linux.sh" \
+            "${OUT_DIR}/${CLIENT_CREATE_NAME}-windows.ps1"; then
             CLEANUP_FAILED=1
         fi
         if ! rm -rf -- "${OUT_DIR}/${CLIENT_CREATE_NAME}"; then
@@ -3069,5 +3176,6 @@ echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT
 echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-mac.mobileconfig"
 echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-android.sswan"
 echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-linux.sh"
+echo "Initial Windows setup script: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-windows.ps1"
 echo "Manage clients anytime with: pq-vpn-client {add|revoke|list|profiles}"
 echo "================================================================="

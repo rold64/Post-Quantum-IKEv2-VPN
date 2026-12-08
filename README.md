@@ -87,8 +87,8 @@ During first-time setup, the script:
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
    firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
    available.
-7. Creates the initial `default` client and its iOS, macOS, Android, and
-   Linux profiles.
+7. Creates the initial `default` client and its iOS, macOS, Android, Linux,
+   and Windows profiles.
 
 Before installing dependencies or changing server configuration, first-time
 setup creates a root-only recovery marker at
@@ -188,10 +188,11 @@ VPN session.
 
 **Treat every generated profile as a client credential.** Both Apple
 `.mobileconfig` files contain a P-384 PKCS#12 identity protected with a
-random password that is embedded in the profile. Android `.sswan` and Linux
-setup packages contain an empty-password PKCS#12 identity, matching the
-packaging approach used by `hwdsl2/setup-ipsec-vpn`; Android may ask for a
-password, in which case leave it blank. No separate password file is created.
+random password that is embedded in the profile. Android `.sswan`, Linux
+setup packages, and the Windows `.ps1` setup script contain an empty-password
+PKCS#12 identity, matching the packaging approach used by
+`hwdsl2/setup-ipsec-vpn`; Android may ask for a password, in which case leave
+it blank. No separate password file is created.
 The empty-password packages and password-bearing Apple profiles expose the
 client private key to anyone who obtains them. Transfer them only over a
 trusted channel, store them securely, and do not commit them to a public
@@ -206,7 +207,7 @@ repository. Revoke a client certificate if its package is lost or exposed.
 | macOS clients | Separate `<client>-mac.mobileconfig` containing the encrypted identity and its matching password |
 | Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
 | Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
-| Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
+| Windows clients | A generated PowerShell setup script configures the native IKEv2 client, but Windows does not currently support this project's required ML-KEM hybrid exchange, so it cannot connect |
 | Other server/client distributions | Not currently supported or tested |
 
 The Linux setup script configures full-tunnel IPv4 and, when supported by the
@@ -271,7 +272,8 @@ All generated client files are stored on the server in:
     ├── <client>-android.sswan
     ├── <client>-ios.mobileconfig
     ├── <client>-linux.sh
-    └── <client>-mac.mobileconfig
+    ├── <client>-mac.mobileconfig
+    └── <client>-windows.ps1
 ```
 
 Each client has a separate directory. Fresh installations name the initial
@@ -283,6 +285,7 @@ client `default`; added clients get their chosen client name.
 | macOS | `<client>/<client>-mac.mobileconfig` | Open/import the separate macOS profile and follow the OS prompts. The profile includes the matching PKCS#12 password. |
 | Android | `<client>/<client>-android.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. If prompted for a PKCS#12 password, leave it blank. |
 | Linux | `<client>/<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The setup script extracts the empty-password identity without prompting for a password. |
+| Windows | `<client>/<client>-windows.ps1` | Imports the client and CA certificates and creates a native IKEv2 connection. Windows' built-in IKEv2 client does not currently support the required ML-KEM hybrid exchange, so this profile cannot connect to this server. The server remains PQ-only; no classical fallback is configured. |
 
 The setup script generated for Linux builds the latest stable StrongSwan source
 with ML-KEM and the `resolve` plugin, installs the client certificate, and
@@ -303,12 +306,12 @@ commands for disabling either option.
 
 In **Manage Clients**, choose **Get client profiles** and enter the client
 name. The manager prepares any missing profile types and prints one `scp`
-command containing the iOS, macOS, Android, and Linux files. It uses the first
-IPv4 address returned when resolving the configured VPN domain. With
+command containing the iOS, macOS, Android, Linux, and Windows files. It uses
+the first IPv4 address returned when resolving the configured VPN domain. With
 split-horizon DNS or multiple A records, verify that this is the address
 reachable by your local computer. Run the printed command from your local
 computer, not from the VPN server. The command creates `~/Desktop/<client>/`
-and places all four files there.
+and places all five files there.
 
 The generated command assumes root SSH access to the server and saves the files
 to the client-specific folder under `~/Desktop/`. If root SSH is disabled, use
