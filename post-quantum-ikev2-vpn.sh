@@ -2755,7 +2755,7 @@ add_client() {
         --outform pem > "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem"
 
     local P12_PASSWORD
-    P12_PASSWORD=$(openssl rand -hex 32)
+    P12_PASSWORD=$(openssl rand -hex 16)
     printf '%s\n' "${P12_PASSWORD}" > "${OUT_DIR}/${CLIENT_NAME}.p12.password"
     chmod 600 "${OUT_DIR}/${CLIENT_NAME}.p12.password"
     unset P12_PASSWORD

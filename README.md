@@ -191,6 +191,8 @@ VPN session.
 macOS `.mobileconfig` embeds the same encrypted identity but omits its password,
 to avoid storing the password in the profile. If macOS prompts for the
 PKCS#12 password during installation, use the matching `.p12.password` file.
+New client passwords are 32-character random hexadecimal strings (128 bits of
+entropy), which remain strong while being easier to enter manually.
 The Android `.sswan` and Linux setup script also contain the encrypted identity.
 Transfer profiles and password files only over a trusted channel, store them
 securely, and do not commit them to a public repository.
