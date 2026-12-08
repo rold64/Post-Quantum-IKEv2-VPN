@@ -718,8 +718,7 @@ fi
 
 manage_clients() {
     while true; do
-        echo
-        echo "=== Manage Clients ==="
+        print_management_menu_header "MANAGE CLIENTS"
         echo "  1) Add client"
         echo "  2) Revoke client"
         echo "  3) List clients and active sessions"
@@ -766,6 +765,12 @@ manage_clients() {
                 ;;
         esac
     done
+}
+
+print_management_menu_header() {
+    printf '\n+==================================================================+\n'
+    printf '| %-64s |\n' "$1"
+    printf '+==================================================================+\n'
 }
 
 cleanup_upgrade_build() {
@@ -999,8 +1004,7 @@ manage_server() {
             SERVER_CLIENT_ACCESS_STATUS="blocked"
         fi
 
-        echo
-        echo "=== Manage Server ==="
+        print_management_menu_header "MANAGE SERVER"
         echo "  IPv6 mode: ${IPV6_STATUS}"
         echo "  1) Upgrade Server"
         echo "  2) Restart StrongSwan"
@@ -1414,6 +1418,24 @@ check_vpn_domain_resolution() {
     echo "Verified: ${VPN_DOMAIN} resolves to an IPv4 address."
 }
 
+print_initial_setup_banner() {
+    cat <<'EOF'
+
++==================================================================+
+|                 POST-QUANTUM IKEv2 VPN                           |
+|                    FIRST-TIME SETUP                              |
++------------------------------------------------------------------+
+| Hybrid key exchange: ECP-384 + ML-KEM-768                        |
+| Security policy: PQ-only; no classical fallback                  |
++==================================================================+
+EOF
+}
+
+print_initial_setup_section() {
+    printf '\n[%s]\n' "$1"
+    printf '%s\n' '------------------------------------------------------------------'
+}
+
 if [[ -d $INSTALL_TXN_DIR ]]; then
     TXN_STATUS=unknown
     TXN_STAGE=unknown
@@ -1495,6 +1517,8 @@ if [[ -d /etc/swanctl/private ]] &&
     exit 1
 fi
 
+print_initial_setup_banner
+print_initial_setup_section "1/2 - SERVER IDENTITY"
 read -r -p "VPN domain (for example vpn.example.com): " VPN_DOMAIN
 if [[ ! $VPN_DOMAIN =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]]; then
     echo "Error: Enter a valid fully-qualified DNS name."
@@ -1507,8 +1531,8 @@ if [[ $VPN_SUBNET =~ [[:space:]|] ]] || [[ $VPN_SUBNET != */* ]]; then
     exit 1
 fi
 
-echo
-echo "Select DNS servers for VPN clients:"
+print_initial_setup_section "2/2 - VPN CLIENT DNS"
+echo "Choose the DNS resolvers to provide to connected VPN clients:"
 echo "  1) Cloudflare"
 echo "  2) Quad9"
 echo "  3) AdGuard DNS (ad and tracker blocking)"
