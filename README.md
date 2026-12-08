@@ -113,11 +113,13 @@ finds existing VPN credentials/configuration, the configured server address
 already assigned to an interface, or matching VPN firewall policies. Review
 and reconcile those items before retrying.
 
-The server build version is set by `STRONGSWAN_VER` near the top of
-`post-quantum-ikev2-vpn.sh`. The separate **Upgrade Server** action downloads the
-latest stable StrongSwan source archive and upgrades system packages. On an
-existing server, the current installer’s **Upgrade Server** action also applies
-the IPv4 IKE fragmentation setting used for the post-quantum exchange.
+Fresh installs currently pin strongSwan 6.2.0 via `STRONGSWAN_VER` near the top
+of `post-quantum-ikev2-vpn.sh`. This release uses a scheduler callback signature
+compatible with GCC 15 on Ubuntu 26.04. The separate **Upgrade Server** action
+downloads the latest stable strongSwan source archive and upgrades system
+packages. On an existing server, the current installer’s **Upgrade Server**
+action also applies the IPv4 IKE fragmentation setting used for the
+post-quantum exchange.
 
 ## Requirements
 
