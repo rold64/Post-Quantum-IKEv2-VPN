@@ -155,7 +155,7 @@ fi
 
 # --- CONFIGURATION ---
 VPN_DOMAIN=""
-INITIAL_CLIENT="iphone-pq"
+INITIAL_CLIENT="default"
 STRONGSWAN_VER="6.2.0"
 VPN_SERVER_IP="172.22.16.1"
 VPN_SUBNET="172.22.16.0/20"
@@ -1293,6 +1293,16 @@ txn_cleanup_failed_install() {
             FAILED=1
         fi
     done
+    PROFILE_DIRS_TO_REMOVE=(
+        "/root/vpn-profiles/${INITIAL_CLIENT}"
+    )
+    for ENTRY in "${PROFILE_DIRS_TO_REMOVE[@]}"; do
+        if { [[ -e $ENTRY ]] || [[ -L $ENTRY ]]; } &&
+           ! rm -rf -- "$ENTRY"; then
+            echo "Cleanup warning: could not remove profile directory ${ENTRY}." >&2
+            FAILED=1
+        fi
+    done
 
     if [[ -s ${INSTALL_TXN_DIR}/strongswan-files.manifest ]]; then
         while IFS= read -r FILE_PATH || [[ -n ${FILE_PATH:-} ]]; do
@@ -1464,6 +1474,8 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /etc/swanctl/private/${INITIAL_CLIENT}-key.pem ||
       -e /etc/swanctl/x509/${INITIAL_CLIENT}-cert.pem ||
       -e /etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12 ||
+      -e /root/vpn-profiles/${INITIAL_CLIENT} ||
+      -L /root/vpn-profiles/${INITIAL_CLIENT} ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.p12 ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig ||
       -e /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig ||
@@ -2027,6 +2039,20 @@ validate_client_name() {
     fi
 }
 
+ensure_client_profile_dir() {
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/$1"
+
+    if [[ -L $CLIENT_PROFILE_DIR ]]; then
+        echo "Error: Client profile path is a symbolic link: ${CLIENT_PROFILE_DIR}." >&2
+        return 1
+    fi
+    if ! mkdir -p -- "$CLIENT_PROFILE_DIR" || ! chmod 700 "$CLIENT_PROFILE_DIR"; then
+        echo "Error: Could not prepare client profile directory '${CLIENT_PROFILE_DIR}'." >&2
+        return 1
+    fi
+    return 0
+}
+
 export_client_pkcs12() {
     local CLIENT_NAME="$1"
     local OUTPUT_PATH="$2"
@@ -2100,19 +2126,24 @@ ensure_client_pkcs12() {
 generate_mobileconfig() {
     local CLIENT_NAME="$1"
     local PLATFORM="${2:-ios}"
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
     local PROFILE_PATH PROFILE_DISPLAY_NAME VPN_DISPLAY_NAME VPN_USER_DEFINED_NAME
     local CA_B64 P12_B64 P12_PASSWORD PKCS12_PASSWORD_CONFIG P12_TEMP_FILE
     local UUID_TOP UUID_VPN UUID_CA UUID_P12 IPV6_PROFILE_CONFIG=""
 
+    if ! ensure_client_profile_dir "$CLIENT_NAME"; then
+        return 1
+    fi
+
     case "${PLATFORM}" in
         ios)
-            PROFILE_PATH="${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
+            PROFILE_PATH="${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-ios.mobileconfig"
             PROFILE_DISPLAY_NAME="Post-Quantum IKEv2 (${CLIENT_NAME})"
             VPN_DISPLAY_NAME="PQ IKEv2 VPN"
             VPN_USER_DEFINED_NAME="PQ IKEv2 (${VPN_DOMAIN})"
             ;;
         macos)
-            PROFILE_PATH="${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
+            PROFILE_PATH="${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-mac.mobileconfig"
             PROFILE_DISPLAY_NAME="Post-Quantum IKEv2 for macOS (${CLIENT_NAME})"
             VPN_DISPLAY_NAME="PQ IKEv2 VPN (macOS)"
             VPN_USER_DEFINED_NAME="PQ IKEv2 (${VPN_DOMAIN}) (macOS)"
@@ -2309,13 +2340,17 @@ EOF
 
 generate_android_profile() {
     local CLIENT_NAME="$1"
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
     local PROFILE_UUID
 
+    if ! ensure_client_profile_dir "$CLIENT_NAME"; then
+        return 1
+    fi
     if ! resolve_vpn_profile_endpoint; then
         return 1
     fi
     PROFILE_UUID=$(uuidgen)
-    python3 - "${OUT_DIR}/${CLIENT_NAME}.sswan" "${CLIENT_NAME}" "${VPN_DOMAIN}" \
+    python3 - "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-android.sswan" "${CLIENT_NAME}" "${VPN_DOMAIN}" \
         "${VPN_REMOTE_ADDR}" "${IPV6_ENABLED}" "${PROFILE_UUID}" "${CA_CERT}" \
         "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" <<'PY'
 import base64
@@ -2350,16 +2385,20 @@ profile = {
 }
 Path(output_path).write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
 PY
-    chmod 600 "${OUT_DIR}/${CLIENT_NAME}.sswan"
+    chmod 600 "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-android.sswan"
 }
 
 generate_linux_setup_script() {
     local CLIENT_NAME="$1"
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
 
+    if ! ensure_client_profile_dir "$CLIENT_NAME"; then
+        return 1
+    fi
     if ! resolve_vpn_profile_endpoint; then
         return 1
     fi
-    python3 - "${OUT_DIR}/${CLIENT_NAME}-linux.sh" "${CLIENT_NAME}" "${VPN_DOMAIN}" \
+    python3 - "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-linux.sh" "${CLIENT_NAME}" "${VPN_DOMAIN}" \
         "${VPN_REMOTE_ADDR}" "${IPV6_ENABLED}" "${CA_CERT}" \
         "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12" <<'PY'
 import base64
@@ -2740,21 +2779,29 @@ template = template.replace("__CA_B64__", base64.b64encode(Path(ca_path).read_by
 template = template.replace("__P12_B64__", base64.b64encode(Path(p12_path).read_bytes()).decode("ascii"))
 Path(output_path).write_text(template, encoding="utf-8")
 PY
-    chmod 600 "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
+    chmod 600 "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-linux.sh"
 }
 
 show_client_profiles() {
     local CLIENT_NAME="$1"
     local PROFILE
+    local LEGACY_PROFILE
     local SERVER_IP
     local REPACKAGE_LEGACY_PROFILES=0
     local P12_PATH="${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
-    local LEGACY_PASSWORD_FILE="${OUT_DIR}/${CLIENT_NAME}.p12.password"
-    local PROFILE_FILES=(
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
+    local LEGACY_PROFILE_FILES=(
         "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}.sswan"
         "${OUT_DIR}/${CLIENT_NAME}-linux.sh"
+        "${OUT_DIR}/${CLIENT_NAME}.p12.password"
+    )
+    local PROFILE_FILES=(
+        "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-ios.mobileconfig"
+        "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-mac.mobileconfig"
+        "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-android.sswan"
+        "${CLIENT_PROFILE_DIR}/${CLIENT_NAME}-linux.sh"
     )
 
     validate_client_name "${CLIENT_NAME}"
@@ -2763,9 +2810,12 @@ show_client_profiles() {
         echo "Error: Required credentials for client '${CLIENT_NAME}' are missing."
         return 1
     fi
-    if [[ -f $LEGACY_PASSWORD_FILE ]]; then
-        REPACKAGE_LEGACY_PROFILES=1
-    fi
+    for LEGACY_PROFILE in "${LEGACY_PROFILE_FILES[@]}"; do
+        if [[ -e $LEGACY_PROFILE || -L $LEGACY_PROFILE ]]; then
+            REPACKAGE_LEGACY_PROFILES=1
+            break
+        fi
+    done
     if [[ ! -f $P12_PATH ]] ||
        ! openssl pkcs12 -in "$P12_PATH" -noout -passin pass: >/dev/null 2>&1; then
         REPACKAGE_LEGACY_PROFILES=1
@@ -2774,10 +2824,13 @@ show_client_profiles() {
         return 1
     fi
     if (( REPACKAGE_LEGACY_PROFILES )); then
-        if ! rm -f -- "${PROFILE_FILES[@]}" "$LEGACY_PASSWORD_FILE"; then
+        if ! rm -f -- "${LEGACY_PROFILE_FILES[@]}"; then
             echo "Error: Could not remove legacy client profile files." >&2
             return 1
         fi
+    fi
+    if ! ensure_client_profile_dir "$CLIENT_NAME"; then
+        return 1
     fi
 
     if [[ ! -f "${PROFILE_FILES[0]}" ]]; then
@@ -2812,11 +2865,11 @@ show_client_profiles() {
     echo "Profiles for '${CLIENT_NAME}' are ready."
     echo "Detected server IPv4 address: ${SERVER_IP}"
     echo "Run this command from your local computer:"
-    printf 'scp \\\n'
+    printf 'mkdir -p ~/Desktop/%s && scp \\\n' "$CLIENT_NAME"
     for PROFILE in "${PROFILE_FILES[@]}"; do
         printf '    root@%s:%s \\\n' "$SERVER_IP" "$PROFILE"
     done
-    printf '    ~/Desktop/\n'
+    printf '    ~/Desktop/%s/\n' "$CLIENT_NAME"
 }
 
 add_client() {
@@ -2826,6 +2879,7 @@ add_client() {
         "${SWAN_DIR}/private/${CLIENT_NAME}-key.pem"
         "${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem"
         "${SWAN_DIR}/pkcs12/${CLIENT_NAME}.p12"
+        "${OUT_DIR}/${CLIENT_NAME}"
         "${OUT_DIR}/${CLIENT_NAME}.p12.password"
         "${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
         "${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
@@ -2835,7 +2889,7 @@ add_client() {
 
     validate_client_name "${CLIENT_NAME}"
     for CLIENT_ARTIFACT in "${CLIENT_ARTIFACTS[@]}"; do
-        if [[ -e "$CLIENT_ARTIFACT" ]]; then
+        if [[ -e "$CLIENT_ARTIFACT" || -L "$CLIENT_ARTIFACT" ]]; then
             echo "Error: Client '${CLIENT_NAME}' already has files; refusing to overwrite credentials."
             return 1
         fi
@@ -2859,11 +2913,12 @@ add_client() {
     generate_mobileconfig "${CLIENT_NAME}" macos
     generate_android_profile "${CLIENT_NAME}"
     generate_linux_setup_script "${CLIENT_NAME}"
-    echo "iOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}.mobileconfig"
-    echo "macOS profile saved to: ${OUT_DIR}/${CLIENT_NAME}-macos.mobileconfig"
+    echo "Client profiles saved under: ${OUT_DIR}/${CLIENT_NAME}/"
+    echo "iOS profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-ios.mobileconfig"
+    echo "macOS profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-mac.mobileconfig"
     echo "Both Apple profiles include the matching PKCS#12 password."
-    echo "Android profile saved to: ${OUT_DIR}/${CLIENT_NAME}.sswan"
-    echo "Linux setup script saved to: ${OUT_DIR}/${CLIENT_NAME}-linux.sh"
+    echo "Android profile: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-android.sswan"
+    echo "Linux setup script: ${OUT_DIR}/${CLIENT_NAME}/${CLIENT_NAME}-linux.sh"
     echo "Android and Linux packages use a PKCS#12 identity with an empty password."
     trap - EXIT
     CLIENT_CREATE_NAME=""
@@ -2872,6 +2927,7 @@ add_client() {
 revoke_client() {
     local CLIENT_NAME="$1"
     local CERT_PATH="${SWAN_DIR}/x509/${CLIENT_NAME}-cert.pem"
+    local CLIENT_PROFILE_DIR="${OUT_DIR}/${CLIENT_NAME}"
     validate_client_name "${CLIENT_NAME}"
 
     if [[ ! -f "${CERT_PATH}" ]]; then
@@ -2899,6 +2955,10 @@ revoke_client() {
           "${OUT_DIR}/${CLIENT_NAME}.sswan" \
           "${OUT_DIR}/${CLIENT_NAME}-linux.sh" \
           "${OUT_DIR}/${CLIENT_NAME}.p12.password"
+    if ! rm -rf -- "$CLIENT_PROFILE_DIR"; then
+        echo "Error: Could not remove generated profiles for '${CLIENT_NAME}'." >&2
+        return 1
+    fi
 
     if ! swanctl --load-creds; then
         echo "Error: Client files were removed and the CRL was updated, but StrongSwan could not reload credentials."
@@ -2929,6 +2989,7 @@ list_clients() {
 
 cleanup_failed_client_creation() {
     local STATUS=$?
+    local CLEANUP_FAILED=0
     trap - EXIT
 
     if [[ -n ${CLIENT_CREATE_NAME:-} ]]; then
@@ -2941,6 +3002,12 @@ cleanup_failed_client_creation() {
             "${OUT_DIR}/${CLIENT_CREATE_NAME}-macos.mobileconfig" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}.sswan" \
             "${OUT_DIR}/${CLIENT_CREATE_NAME}-linux.sh"; then
+            CLEANUP_FAILED=1
+        fi
+        if ! rm -rf -- "${OUT_DIR}/${CLIENT_CREATE_NAME}"; then
+            CLEANUP_FAILED=1
+        fi
+        if (( CLEANUP_FAILED )); then
             echo "Warning: Failed to remove all partial client files for '${CLIENT_CREATE_NAME}'." >&2
         else
             echo "Removed partial files for '${CLIENT_CREATE_NAME}' after client creation failed." >&2
@@ -2997,9 +3064,10 @@ echo "================================================================="
 echo "Setup Complete!"
 installer_log_event INFO "First-time installation completed successfully."
 echo "Installer log: ${INSTALL_LOG}"
-echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
-echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
-echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}.sswan"
-echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
+echo "Initial client profiles: /root/vpn-profiles/${INITIAL_CLIENT}/"
+echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-ios.mobileconfig"
+echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-mac.mobileconfig"
+echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-android.sswan"
+echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-linux.sh"
 echo "Manage clients anytime with: pq-vpn-client {add|revoke|list|profiles}"
 echo "================================================================="

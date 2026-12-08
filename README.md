@@ -87,7 +87,7 @@ During first-time setup, the script:
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
    firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
    available.
-7. Creates the initial `iphone-pq` client and its iOS, macOS, Android, and
+7. Creates the initial `default` client and its iOS, macOS, Android, and
    Linux profiles.
 
 Before installing dependencies or changing server configuration, first-time
@@ -202,8 +202,8 @@ repository. Revoke a client certificate if its package is lost or exposed.
 | Component | Support |
 | --- | --- |
 | VPN server | Debian or Ubuntu with systemd and `apt-get` |
-| iOS/iPadOS clients | Generated `<client>.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
-| macOS clients | Separate `<client>-macos.mobileconfig` containing the encrypted identity and its matching password |
+| iOS/iPadOS clients | Generated `<client>-ios.mobileconfig` with Connect On Demand and IPv4 settings, plus IPv6 when enabled on the server |
+| macOS clients | Separate `<client>-mac.mobileconfig` containing the encrypted identity and its matching password |
 | Android clients | Generated `.sswan`; requires the strongSwan VPN Client app 2.6.1 or later for ML-KEM support |
 | Linux clients | Generated Bash setup script for Debian/Ubuntu with systemd |
 | Windows clients | No profile is provided; this project does not weaken the required PQ exchange to add a classical-only client |
@@ -240,7 +240,7 @@ saved profiles if the server's IPv4 address changes.
 
 ## Use the management menus
 
-The initial install creates an `iphone-pq` client and prints the paths to its
+The initial install creates a `default` client and prints the paths to its
 Apple, Android, and Linux profiles. To manage the server later, run the same
 installer again:
 
@@ -267,16 +267,22 @@ All generated client files are stored on the server in:
 
 ```text
 /root/vpn-profiles/
+└── <client>/
+    ├── <client>-android.sswan
+    ├── <client>-ios.mobileconfig
+    ├── <client>-linux.sh
+    └── <client>-mac.mobileconfig
 ```
 
-The main profile files are:
+Each client has a separate directory. Fresh installations name the initial
+client `default`; added clients get their chosen client name.
 
 | Client | File | Import/use |
 | --- | --- | --- |
-| iOS/iPadOS | `<client>.mobileconfig` | Open/import the profile on the device and follow the OS prompts. Connect On Demand is enabled with a catch-all Connect rule. |
-| macOS | `<client>-macos.mobileconfig` | Open/import the separate macOS profile and follow the OS prompts. The profile includes the matching PKCS#12 password. |
-| Android | `<client>.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. If prompted for a PKCS#12 password, leave it blank. |
-| Linux | `<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The setup script extracts the empty-password identity without prompting for a password. |
+| iOS/iPadOS | `<client>/<client>-ios.mobileconfig` | Open/import the profile on the device and follow the OS prompts. Connect On Demand is enabled with a catch-all Connect rule. |
+| macOS | `<client>/<client>-mac.mobileconfig` | Open/import the separate macOS profile and follow the OS prompts. The profile includes the matching PKCS#12 password. |
+| Android | `<client>/<client>-android.sswan` | Import into the strongSwan VPN Client app, version 2.6.1 or later for ML-KEM. If prompted for a PKCS#12 password, leave it blank. |
+| Linux | `<client>/<client>-linux.sh` | Copy to a Debian/Ubuntu client and run as root. The setup script extracts the empty-password identity without prompting for a password. |
 
 The setup script generated for Linux builds the latest stable StrongSwan source
 with ML-KEM and the `resolve` plugin, installs the client certificate, and
@@ -301,18 +307,19 @@ command containing the iOS, macOS, Android, and Linux files. It uses the first
 IPv4 address returned when resolving the configured VPN domain. With
 split-horizon DNS or multiple A records, verify that this is the address
 reachable by your local computer. Run the printed command from your local
-computer, not from the VPN server.
+computer, not from the VPN server. The command creates `~/Desktop/<client>/`
+and places all four files there.
 
 The generated command assumes root SSH access to the server and saves the files
-to `~/Desktop/`. If root SSH is disabled, use an authorized SSH account and
-adjust the source path/permissions as appropriate.
+to the client-specific folder under `~/Desktop/`. If root SSH is disabled, use
+an authorized SSH account and adjust the source path/permissions as appropriate.
 
-To copy a single profile manually, replace the server address and client name.
-Use the `-macos` suffix for the macOS-specific profile:
+To copy profiles manually, replace the server address and client name:
 
 ```bash
-scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT.mobileconfig ~/Desktop/
-scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT-macos.mobileconfig ~/Desktop/
+mkdir -p ~/Desktop/CLIENT
+scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT/CLIENT-ios.mobileconfig ~/Desktop/CLIENT/
+scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT/CLIENT-mac.mobileconfig ~/Desktop/CLIENT/
 ```
 
 ## Manage clients
@@ -340,7 +347,7 @@ sudo pq-vpn-client profiles phone
 
 | Action | Result |
 | --- | --- |
-| Add client | Creates a certificate, an empty-password PKCS#12 identity for Android/Linux, and password-protected Apple profiles with their passwords embedded. |
+| Add client | Creates a certificate, a client-specific profile directory, an empty-password PKCS#12 identity for Android/Linux, and password-protected Apple profiles with their passwords embedded. |
 | Revoke client | Updates the CRL, removes the stored client key and generated profile files, reloads credentials, and terminates the active session. |
 | List clients | Lists provisioned clients and active StrongSwan security associations. |
 | Get client profiles | Generates any missing profile types and prints an `scp` command for the client's files. |
