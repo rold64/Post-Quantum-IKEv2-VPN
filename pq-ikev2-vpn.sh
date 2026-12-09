@@ -3274,6 +3274,5 @@ printf '                  %s/%s-linux.sh\n' \
 printf '                  %s/%s-windows.ps1\n\n' \
     "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
 printf '  %bNext step%b  Transfer the client profiles to your devices.\n' "$UI_BOLD" "$UI_RESET"
-printf '  %bManage%b     pq-vpn-client {add|revoke|list|profiles}\n' "$UI_BOLD" "$UI_RESET"
+printf '  %bManage%b     Re-run this script to manage clients and the server.\n' "$UI_BOLD" "$UI_RESET"
 printf '  %bLog%b        %s\n\n' "$UI_BOLD" "$UI_RESET" "$INSTALL_LOG"
-printf '  Run this installer again to open the control panel.\n'
