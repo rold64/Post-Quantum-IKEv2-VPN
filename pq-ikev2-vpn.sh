@@ -718,13 +718,14 @@ fi
 
 manage_clients() {
     while true; do
-        print_management_menu_header "MANAGE CLIENTS"
-        echo "  1) Add client"
-        echo "  2) Revoke client"
-        echo "  3) List clients and active sessions"
-        echo "  4) Get client profiles"
-        echo "  5) Back"
-        read -r -p "Choice [1-5]: " CLIENT_ACTION
+        ui_header "CLIENT MANAGEMENT" "Client identities, credentials, and profile exports"
+        ui_option 1 "Add client"
+        ui_option 2 "Revoke client"
+        ui_option 3 "List clients and active sessions"
+        ui_option 4 "Get client profiles"
+        ui_option 5 "Back to the main menu"
+        printf '\n'
+        read -r -p "Select an option [1-5]: " CLIENT_ACTION
         case "$CLIENT_ACTION" in
             1)
                 read -r -p "New client name: " CLIENT_NAME
@@ -765,12 +766,6 @@ manage_clients() {
                 ;;
         esac
     done
-}
-
-print_management_menu_header() {
-    printf '\n+==================================================================+\n'
-    printf '| %-64s |\n' "$1"
-    printf '+==================================================================+\n'
 }
 
 cleanup_upgrade_build() {
@@ -1004,19 +999,20 @@ manage_server() {
             SERVER_CLIENT_ACCESS_STATUS="blocked"
         fi
 
-        print_management_menu_header "MANAGE SERVER"
-        echo "  IPv6 mode: ${IPV6_STATUS}"
-        echo "  1) Upgrade Server"
-        echo "  2) Restart StrongSwan"
-        echo "  3) Reload VPN Configuration"
-        echo "  4) Verify PQ Key Exchange"
-        echo "  5) Show StrongSwan Stats"
-        echo "  6) Follow StrongSwan Logs"
-        echo "  7) Toggle all-port VPN client access to server [${CLIENT_SERVER_ACCESS_STATUS}]"
-        echo "  8) Toggle client-to-client isolation [${CLIENT_PEER_STATUS}]"
-        echo "  9) Toggle new server-to-client connections [${SERVER_CLIENT_ACCESS_STATUS}]"
-        echo "  10) Back"
-        read -r -p "Choice [1-10]: " SERVER_ACTION
+        ui_header "SERVER CONTROL" "Service, updates, access policies, and diagnostics"
+        printf '  %bIPv6 mode%b  %s\n' "$UI_BOLD" "$UI_RESET" "$IPV6_STATUS"
+        ui_option 1 "Upgrade server"
+        ui_option 2 "Restart StrongSwan"
+        ui_option 3 "Reload VPN configuration"
+        ui_option 4 "Verify PQ key exchange"
+        ui_option 5 "Show StrongSwan statistics"
+        ui_option 6 "Follow StrongSwan logs"
+        ui_option 7 "Toggle all-port VPN client access to server [${CLIENT_SERVER_ACCESS_STATUS}]"
+        ui_option 8 "Toggle client-to-client isolation [${CLIENT_PEER_STATUS}]"
+        ui_option 9 "Toggle new server-to-client connections [${SERVER_CLIENT_ACCESS_STATUS}]"
+        ui_option 10 "Back to the main menu"
+        printf '\n'
+        read -r -p "Select an option [1-10]: " SERVER_ACTION
         case "$SERVER_ACTION" in
             1)
                 if ! upgrade_server; then
@@ -1079,12 +1075,12 @@ manage_existing_installation() {
     ensure_server_to_client_default
 
     while true; do
-        echo
-        echo "=== Existing Post-Quantum VPN Installation ==="
-        echo "  1) Manage Clients"
-        echo "  2) Manage Server"
-        echo "  3) Exit"
-        read -r -p "Choice [1-3]: " MANAGEMENT_ACTION
+        ui_header "PQ IKEv2 // CONTROL PANEL" "Hybrid ECP-384 + ML-KEM-768  |  No classical fallback"
+        ui_option 1 "Client management"
+        ui_option 2 "Server control"
+        ui_option 3 "Exit"
+        printf '\n'
+        read -r -p "Select an option [1-3]: " MANAGEMENT_ACTION
         case "$MANAGEMENT_ACTION" in
             1)
                 manage_clients
@@ -1397,12 +1393,12 @@ check_vpn_domain_resolution() {
     local RESOLUTION_ACTION
 
     while ! getent ahostsv4 "$VPN_DOMAIN" >/dev/null 2>&1; do
-        echo
-        echo "Error: ${VPN_DOMAIN} does not currently resolve to an IPv4 address."
-        echo "  1) Wait 60 seconds for DNS propagation, then retry"
-        echo "  2) Retry immediately"
-        echo "  3) Quit setup"
-        read -r -p "Choice [1-3]: " RESOLUTION_ACTION || return 1
+        ui_warn "${VPN_DOMAIN} does not currently resolve to an IPv4 address."
+        ui_option 1 "Wait 60 seconds for DNS propagation, then retry"
+        ui_option 2 "Retry immediately"
+        ui_option 3 "Quit setup"
+        printf '\n'
+        read -r -p "Select an option [1-3]: " RESOLUTION_ACTION || return 1
         case "$RESOLUTION_ACTION" in
             1)
                 echo "Waiting 60 seconds before checking DNS again..."
@@ -1420,25 +1416,57 @@ check_vpn_domain_resolution() {
         esac
     done
 
-    echo "Verified: ${VPN_DOMAIN} resolves to an IPv4 address."
+    ui_info "Verified: ${VPN_DOMAIN} resolves to an IPv4 address."
 }
 
 print_initial_setup_banner() {
-    cat <<'EOF'
-
-+==================================================================+
-|                 POST-QUANTUM IKEv2 VPN                           |
-|                    FIRST-TIME SETUP                              |
-+------------------------------------------------------------------+
-| Hybrid key exchange: ECP-384 + ML-KEM-768                        |
-| Security policy: PQ-only; no classical fallback                  |
-+==================================================================+
-EOF
+    ui_header "INSTALL // POST-QUANTUM IKEv2 VPN" \
+        "Certificate authentication  |  Hybrid key exchange  |  Full tunnel"
+    printf '  %bKey exchange%b  ECP-384 + ML-KEM-768; classical fallback disabled\n' \
+        "$UI_BOLD" "$UI_RESET"
+    printf '  %bAuthentication%b P-384 client certificates\n' "$UI_BOLD" "$UI_RESET"
+    printf '  %bRouting%b       Full-tunnel IPv4; IPv6 enabled when available\n' \
+        "$UI_BOLD" "$UI_RESET"
+    printf '  %bPlatform%b      Debian / Ubuntu with systemd\n\n' "$UI_BOLD" "$UI_RESET"
 }
 
 print_initial_setup_section() {
-    printf '\n[%s]\n' "$1"
-    printf '%s\n' '------------------------------------------------------------------'
+    ui_header "$1"
+}
+
+if [[ -t 0 && ( -t 1 || ${PQ_IKEV2_LOGGED:-0} == 1 ) &&
+      ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+    UI_RESET=$'\033[0m'
+    UI_BOLD=$'\033[1m'
+    UI_CYAN=$'\033[38;5;45m'
+    UI_YELLOW=$'\033[38;5;220m'
+    UI_DIM=$'\033[2m'
+else
+    UI_RESET=""
+    UI_BOLD=""
+    UI_CYAN=""
+    UI_YELLOW=""
+    UI_DIM=""
+fi
+
+ui_header() {
+    local TITLE="$1" SUBTITLE="${2:-}"
+    printf '\n%b◆ %s%b\n' "${UI_BOLD}${UI_CYAN}" "$TITLE" "$UI_RESET"
+    [[ -z $SUBTITLE ]] || printf '  %b%s%b\n' "$UI_DIM" "$SUBTITLE" "$UI_RESET"
+    printf '  %b────────────────────────────────────────────────────────%b\n' \
+        "$UI_DIM" "$UI_RESET"
+}
+
+ui_option() {
+    printf '  %b[%s]%b  %s\n' "${UI_BOLD}${UI_CYAN}" "$1" "$UI_RESET" "$2"
+}
+
+ui_info() {
+    printf '\n%b[>]%b %s\n' "$UI_CYAN" "$UI_RESET" "$*"
+}
+
+ui_warn() {
+    printf '\n%b[! ]%b %s\n' "$UI_YELLOW" "$UI_RESET" "$*" >&2
 }
 
 if [[ -d $INSTALL_TXN_DIR ]]; then
@@ -1525,7 +1553,7 @@ if [[ -d /etc/swanctl/private ]] &&
 fi
 
 print_initial_setup_banner
-print_initial_setup_section "1/2 - SERVER IDENTITY"
+print_initial_setup_section "STEP 1/2 // SERVER IDENTITY"
 read -r -p "VPN domain (for example vpn.example.com): " VPN_DOMAIN
 if [[ ! $VPN_DOMAIN =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]]; then
     echo "Error: Enter a valid fully-qualified DNS name."
@@ -1538,18 +1566,20 @@ if [[ $VPN_SUBNET =~ [[:space:]|] ]] || [[ $VPN_SUBNET != */* ]]; then
     exit 1
 fi
 
-print_initial_setup_section "2/2 - VPN CLIENT DNS"
-echo "Choose the DNS resolvers to provide to connected VPN clients:"
-echo "  1) Cloudflare"
-echo "  2) Quad9"
-echo "  3) AdGuard DNS (ad and tracker blocking)"
-echo "  4) Google Public DNS"
-echo "  5) OpenDNS"
-echo "  6) CleanBrowsing Security Filter"
-echo "  7) Cloudflare + Quad9"
-echo "  8) Custom DNS IP addresses"
+print_initial_setup_section "STEP 2/2 // VPN CLIENT DNS"
+printf '  %bChoose the DNS resolvers to provide to connected VPN clients:%b\n' \
+    "$UI_BOLD" "$UI_RESET"
+ui_option 1 "Cloudflare"
+ui_option 2 "Quad9"
+ui_option 3 "AdGuard DNS (ad and tracker blocking)"
+ui_option 4 "Google Public DNS"
+ui_option 5 "OpenDNS"
+ui_option 6 "CleanBrowsing Security Filter"
+ui_option 7 "Cloudflare + Quad9"
+ui_option 8 "Custom DNS IP addresses"
+printf '\n'
 while true; do
-    read -r -p "Choice [1-8]: " DNS_CHOICE
+    read -r -p "Select an option [1-8]: " DNS_CHOICE
     case "$DNS_CHOICE" in
         1)
             DNS_SERVERS="1.1.1.1, 1.0.0.1, 2606:4700:4700::1111, 2606:4700:4700::1001"
@@ -1615,7 +1645,7 @@ trap 'exit 129' HUP
 txn_begin
 txn_set_stage "installing-dependencies"
 
-echo "[1/6] Installing build dependencies..."
+ui_info "1/6  Installing build dependencies"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get -o Dpkg::Options::=--force-confold upgrade -y
@@ -1776,7 +1806,7 @@ if ip -o -4 address show | awk -v address="$VPN_SERVER_IP" '
     exit 1
 fi
 
-echo "[2/6] Compiling strongSwan ${STRONGSWAN_VER} with ML-KEM & OpenSSL support..."
+ui_info "2/6  Compiling strongSwan ${STRONGSWAN_VER} with ML-KEM & OpenSSL support"
 txn_set_stage "building-strongswan"
 mkdir -p /usr/local/src
 BUILD_DIR=$(mktemp -d /usr/local/src/pq-vpn-install.XXXXXX)
@@ -1835,7 +1865,7 @@ while IFS= read -r -d '' STAGED_FILE; do
 done < <(find "$INSTALL_STAGE" \( -type f -o -type l \) -print0)
 ldconfig
 
-echo "[3/6] Generating Root CA and Server Certificates..."
+ui_info "3/6  Generating Root CA and Server Certificates"
 txn_set_stage "configuring-server"
 mkdir -p /etc/swanctl/{x509,x509ca,x509crl,private,pkcs12,revoked} /root/ikev2-client-profiles
 chmod 700 /etc/swanctl/private
@@ -1864,7 +1894,7 @@ pki --signcrl --cacert /etc/swanctl/x509ca/ca-cert.pem \
     --cakey /etc/swanctl/private/ca-key.pem --lifetime 3650 \
     --outform pem > /etc/swanctl/x509crl/ca-crl.pem
 
-echo "[4/6] Writing /etc/swanctl/swanctl.conf with RFC 9370 (ECP384 + ML-KEM-768)..."
+ui_info "4/6  Writing /etc/swanctl/swanctl.conf with RFC 9370 (ECP384 + ML-KEM-768)"
 txn_set_stage "writing-server-configuration"
 IPV6_LOCAL_TS=""
 VPN_POOL_NAMES="primary-pool"
@@ -1913,7 +1943,7 @@ ${IPV6_POOL_CONFIG}
 }
 EOF
 
-echo "[5/6] Configuring Kernel Forwarding & NAT..."
+ui_info "5/6  Configuring Kernel Forwarding & NAT"
 txn_set_stage "configuring-firewall"
 cat > /etc/systemd/system/pq-vpn-server-ip.service <<EOF
 [Unit]
@@ -2006,7 +2036,7 @@ txn_set_stage "starting-strongswan"
 systemctl enable --now strongswan
 swanctl --load-all
 
-echo "[6/6] Installing /usr/local/bin/pq-vpn-client and creating initial profile..."
+ui_info "6/6  Installing /usr/local/bin/pq-vpn-client and creating initial profile"
 txn_set_stage "creating-initial-client"
 cat > /usr/local/bin/pq-vpn-client <<'HELPER_EOF'
 #!/usr/bin/env bash
@@ -3227,15 +3257,23 @@ fi
 cleanup_install_build
 trap - EXIT INT TERM
 
-echo "================================================================="
-echo "Setup Complete!"
+ui_header "INSTALLATION SUCCESSFUL" "Hybrid post-quantum IKEv2 VPN server is ready"
 installer_log_event INFO "First-time installation completed successfully."
-echo "Installer log: ${INSTALL_LOG}"
-echo "Initial client profiles: /root/ikev2-client-profiles/${INITIAL_CLIENT}/"
-echo "Initial iOS profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-ios.mobileconfig"
-echo "Initial macOS profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-mac.mobileconfig"
-echo "Initial Android profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-android.sswan"
-echo "Initial Linux setup script: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-linux.sh"
-echo "Initial Windows setup script: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-windows.ps1"
-echo "Manage clients anytime with: pq-vpn-client {add|revoke|list|profiles}"
-echo "================================================================="
+printf '  %bKey exchange%b  ECP-384 + ML-KEM-768; classical fallback disabled\n' \
+    "$UI_BOLD" "$UI_RESET"
+printf '  %bClient profiles%b %s/\n' "$UI_BOLD" "$UI_RESET" \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}"
+printf '  %bInstalled files%b %s/%s-ios.mobileconfig\n' "$UI_BOLD" "$UI_RESET" \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
+printf '                  %s/%s-mac.mobileconfig\n' \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
+printf '                  %s/%s-android.sswan\n' \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
+printf '                  %s/%s-linux.sh\n' \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
+printf '                  %s/%s-windows.ps1\n\n' \
+    "/root/ikev2-client-profiles/${INITIAL_CLIENT}" "$INITIAL_CLIENT"
+printf '  %bNext step%b  Transfer the client profiles to your devices.\n' "$UI_BOLD" "$UI_RESET"
+printf '  %bManage%b     pq-vpn-client {add|revoke|list|profiles}\n' "$UI_BOLD" "$UI_RESET"
+printf '  %bLog%b        %s\n\n' "$UI_BOLD" "$UI_RESET" "$INSTALL_LOG"
+printf '  Run this installer again to open the control panel.\n'
