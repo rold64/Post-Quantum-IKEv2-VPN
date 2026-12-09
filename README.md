@@ -35,7 +35,7 @@ automatically uses IPv4-only VPN profiles.
 
    ```bash
    git clone https://github.com/rold64/post-quantum-ikev2-vpn.git
-   cd Post-Quantum-IKEv2-VPN
+   cd post-quantum-ikev2-vpn
    ```
 
 The setup process verifies the domain as soon as it is entered. If it does not
@@ -48,7 +48,7 @@ From the project directory on the server, start the installer in an interactive
 root shell:
 
 ```bash
-sudo bash post-quantum-ikev2-vpn.sh
+sudo bash pq-ikev2-vpn.sh
 ```
 
 The installer is interactive; keep the terminal session open until it finishes.
@@ -87,8 +87,8 @@ During first-time setup, the script:
 6. Assigns the VPN server address and configures IPv4 forwarding, NAT, and host
    firewall rules. It adds IPv6 forwarding and NAT only if IPv6 connectivity is
    available.
-7. Creates the initial `default` client and its iOS, macOS, Android, Linux,
-   and Windows profiles.
+7. Creates the initial `default` client and its iOS, macOS, Android, and
+   Linux profiles.
 
 Before installing dependencies or changing server configuration, first-time
 setup creates a root-only recovery marker at
@@ -119,7 +119,7 @@ already assigned to an interface, or matching VPN firewall policies. Review
 and reconcile those items before retrying.
 
 Fresh installs currently pin strongSwan 6.2.0 via `STRONGSWAN_VER` near the top
-of `post-quantum-ikev2-vpn.sh`. This release uses a scheduler callback signature
+of `pq-ikev2-vpn.sh`. This release uses a scheduler callback signature
 compatible with GCC 15 on Ubuntu 26.04. The separate **Upgrade Server** action
 downloads the latest stable strongSwan source archive and upgrades system
 packages. On an existing server, the current installer’s **Upgrade Server**
@@ -251,8 +251,8 @@ Apple, Android, and Linux profiles. To manage the server later, run the same
 installer again:
 
 ```bash
-cd Post-Quantum-IKEv2-VPN
-sudo bash post-quantum-ikev2-vpn.sh
+cd post-quantum-ikev2-vpn
+sudo bash pq-ikev2-vpn.sh
 ```
 
 For a complete installation, the main menu offers:
@@ -272,7 +272,7 @@ before opening the menus. The helper can also be run directly; see
 All generated client files are stored on the server in:
 
 ```text
-/root/vpn-profiles/
+/root/ikev2-client-profiles/
 └── <client>/
     ├── <client>-android.sswan
     ├── <client>-ios.mobileconfig
@@ -283,6 +283,10 @@ All generated client files are stored on the server in:
 
 Each client has a separate directory. Fresh installations name the initial
 client `default`; added clients get their chosen client name.
+On an existing installation, the client manager automatically moves the
+previous `/root/vpn-profiles/` directory to the new location the first time it
+runs. If both locations already exist, it stops rather than overwrite either
+set of credentials; merge or move the files manually before retrying.
 
 | Client | File | Import/use |
 | --- | --- | --- |
@@ -326,8 +330,8 @@ To copy profiles manually, replace the server address and client name:
 
 ```bash
 mkdir -p ~/Desktop/CLIENT
-scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT/CLIENT-ios.mobileconfig ~/Desktop/CLIENT/
-scp root@SERVER_IPV4:/root/vpn-profiles/CLIENT/CLIENT-mac.mobileconfig ~/Desktop/CLIENT/
+scp root@SERVER_IPV4:/root/ikev2-client-profiles/CLIENT/CLIENT-ios.mobileconfig ~/Desktop/CLIENT/
+scp root@SERVER_IPV4:/root/ikev2-client-profiles/CLIENT/CLIENT-mac.mobileconfig ~/Desktop/CLIENT/
 ```
 
 ## Manage clients
@@ -465,6 +469,6 @@ client that supports the required hybrid exchange.
 
 ## Project files
 
-- `post-quantum-ikev2-vpn.sh` — interactive server installer and existing-installation
+- `pq-ikev2-vpn.sh` — interactive server installer and existing-installation
   management menus.
 - `README.md` — project documentation.

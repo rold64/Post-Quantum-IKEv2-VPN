@@ -1289,12 +1289,12 @@ txn_cleanup_failed_install() {
         "/etc/swanctl/private/${INITIAL_CLIENT}-key.pem"
         "/etc/swanctl/x509/${INITIAL_CLIENT}-cert.pem"
         "/etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12"
-        "/root/vpn-profiles/${INITIAL_CLIENT}.p12.password"
-        "/root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig"
-        "/root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
-        "/root/vpn-profiles/${INITIAL_CLIENT}.sswan"
-        "/root/vpn-profiles/${INITIAL_CLIENT}-linux.sh"
-        "/root/vpn-profiles/${INITIAL_CLIENT}-windows.ps1"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}.p12.password"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}.mobileconfig"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}-macos.mobileconfig"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}.sswan"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}-linux.sh"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}-windows.ps1"
     )
     for ENTRY in "${FILES_TO_REMOVE[@]}"; do
         if { [[ -e $ENTRY ]] || [[ -L $ENTRY ]]; } &&
@@ -1304,7 +1304,7 @@ txn_cleanup_failed_install() {
         fi
     done
     PROFILE_DIRS_TO_REMOVE=(
-        "/root/vpn-profiles/${INITIAL_CLIENT}"
+        "/root/ikev2-client-profiles/${INITIAL_CLIENT}"
     )
     for ENTRY in "${PROFILE_DIRS_TO_REMOVE[@]}"; do
         if { [[ -e $ENTRY ]] || [[ -L $ENTRY ]]; } &&
@@ -1499,18 +1499,20 @@ if [[ -e /usr/local/bin/pq-vpn-client ||
       -e /etc/swanctl/pq-vpn-ipv6-enabled ||
       -e /etc/systemd/system/pq-vpn-server-ip.service ||
       -e /etc/sysctl.d/99-vpn-forward.conf ||
+      -e /root/vpn-profiles ||
+      -L /root/vpn-profiles ||
       -e /etc/swanctl/private/${INITIAL_CLIENT}-key.pem ||
       -e /etc/swanctl/x509/${INITIAL_CLIENT}-cert.pem ||
       -e /etc/swanctl/pkcs12/${INITIAL_CLIENT}.p12 ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT} ||
-      -L /root/vpn-profiles/${INITIAL_CLIENT} ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}.p12 ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}.mobileconfig ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}-macos.mobileconfig ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}.sswan ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}-linux.sh ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}-windows.ps1 ||
-      -e /root/vpn-profiles/${INITIAL_CLIENT}.p12.password ]]; then
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT} ||
+      -L /root/ikev2-client-profiles/${INITIAL_CLIENT} ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}.p12 ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}.mobileconfig ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}-macos.mobileconfig ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}.sswan ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}-linux.sh ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}-windows.ps1 ||
+      -e /root/ikev2-client-profiles/${INITIAL_CLIENT}.p12.password ]]; then
     echo "Error: A partial VPN installation was detected."
     echo "Refusing to rerun setup because it could overwrite existing VPN credentials."
     exit 1
@@ -1835,7 +1837,7 @@ ldconfig
 
 echo "[3/6] Generating Root CA and Server Certificates..."
 txn_set_stage "configuring-server"
-mkdir -p /etc/swanctl/{x509,x509ca,x509crl,private,pkcs12,revoked} /root/vpn-profiles
+mkdir -p /etc/swanctl/{x509,x509ca,x509crl,private,pkcs12,revoked} /root/ikev2-client-profiles
 chmod 700 /etc/swanctl/private
 printf '%s\n' "$IPV6_ENABLED" > "$IPV6_MODE_FILE"
 chmod 600 "$IPV6_MODE_FILE"
@@ -2016,8 +2018,33 @@ SWAN_DIR="/etc/swanctl"
 CA_CERT="${SWAN_DIR}/x509ca/ca-cert.pem"
 CA_KEY="${SWAN_DIR}/private/ca-key.pem"
 CRL_FILE="${SWAN_DIR}/x509crl/ca-crl.pem"
-OUT_DIR="/root/vpn-profiles"
+OUT_DIR="/root/ikev2-client-profiles"
+LEGACY_OUT_DIR="/root/vpn-profiles"
 IPV6_MODE_FILE="${SWAN_DIR}/pq-vpn-ipv6-enabled"
+if [[ -L $OUT_DIR || ( -e $OUT_DIR && ! -d $OUT_DIR ) ]]; then
+    echo "Error: Client profile destination is not a directory: ${OUT_DIR}." >&2
+    exit 1
+fi
+if [[ -L $LEGACY_OUT_DIR ]]; then
+    echo "Error: Legacy client profile path is a symbolic link: ${LEGACY_OUT_DIR}." >&2
+    exit 1
+fi
+if [[ -e $LEGACY_OUT_DIR ]]; then
+    if [[ ! -d $LEGACY_OUT_DIR ]]; then
+        echo "Error: Legacy client profile path is not a directory: ${LEGACY_OUT_DIR}." >&2
+        exit 1
+    fi
+    if [[ -e $OUT_DIR ]]; then
+        echo "Error: Both ${LEGACY_OUT_DIR} and ${OUT_DIR} exist."
+        echo "Merge or move the existing client profiles manually, then rerun this command."
+        exit 1
+    fi
+    if ! mv -- "$LEGACY_OUT_DIR" "$OUT_DIR"; then
+        echo "Error: Could not migrate client profiles to ${OUT_DIR}." >&2
+        exit 1
+    fi
+    echo "Migrated existing client profiles to ${OUT_DIR}."
+fi
 IPV6_ENABLED=1
 if [[ -r $IPV6_MODE_FILE ]]; then
     read -r IPV6_ENABLED < "$IPV6_MODE_FILE"
@@ -3204,11 +3231,11 @@ echo "================================================================="
 echo "Setup Complete!"
 installer_log_event INFO "First-time installation completed successfully."
 echo "Installer log: ${INSTALL_LOG}"
-echo "Initial client profiles: /root/vpn-profiles/${INITIAL_CLIENT}/"
-echo "Initial iOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-ios.mobileconfig"
-echo "Initial macOS profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-mac.mobileconfig"
-echo "Initial Android profile: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-android.sswan"
-echo "Initial Linux setup script: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-linux.sh"
-echo "Initial Windows setup script: /root/vpn-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-windows.ps1"
+echo "Initial client profiles: /root/ikev2-client-profiles/${INITIAL_CLIENT}/"
+echo "Initial iOS profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-ios.mobileconfig"
+echo "Initial macOS profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-mac.mobileconfig"
+echo "Initial Android profile: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-android.sswan"
+echo "Initial Linux setup script: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-linux.sh"
+echo "Initial Windows setup script: /root/ikev2-client-profiles/${INITIAL_CLIENT}/${INITIAL_CLIENT}-windows.ps1"
 echo "Manage clients anytime with: pq-vpn-client {add|revoke|list|profiles}"
 echo "================================================================="
