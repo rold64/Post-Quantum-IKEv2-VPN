@@ -34,7 +34,7 @@ automatically uses IPv4-only VPN profiles.
 4. Transfer or clone this project onto the server. For example:
 
    ```bash
-   git clone https://github.com/rold64/Post-Quantum-IKEv2-VPN.git
+   git clone https://github.com/rold64/post-quantum-ikev2-vpn.git
    cd Post-Quantum-IKEv2-VPN
    ```
 
